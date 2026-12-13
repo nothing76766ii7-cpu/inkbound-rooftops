@@ -367,6 +367,8 @@ pub enum GraphicsPreset {
 /// Complete user settings model (PRD section 3.15).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
+    #[serde(default)]
+    pub graphics_selected: bool,
     pub graphics_preset: GraphicsPreset,
     pub render_scale: f32,
     pub fps_cap: u32,
@@ -395,6 +397,7 @@ pub struct GameSettings {
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
+            graphics_selected: false,
             graphics_preset: GraphicsPreset::Balanced,
             render_scale: 0.85,
             fps_cap: 60,
@@ -429,7 +432,7 @@ impl GameSettings {
             GraphicsPreset::Low => {
                 self.render_scale = 0.70;
                 self.fps_cap = 30;
-                self.outline_enabled = true;
+                self.outline_enabled = false;
             }
             GraphicsPreset::Balanced => {
                 self.render_scale = 0.85;

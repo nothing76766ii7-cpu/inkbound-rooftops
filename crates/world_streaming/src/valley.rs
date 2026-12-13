@@ -17,6 +17,9 @@ impl WorldStreamer {
         let grid = |r: i32| (-r..=r).flat_map(move |z| (-r..=r).map(move |x| (x,z)));
         for (x,z) in grid(4).chain(grid(7).filter(|(x,z)| x.abs().max(z.abs()) > 4)) {
                 let coord = (x, z);
+                let legacy = seed == terrain::LEGACY;
+                let mut local = terrain::cell_seed(seed,coord);
+                let mut roll = || Self::seeded_unit(&mut local);
                 let center = Vec3::new(x as f32 * 48.0 + 24.0, 0.0, z as f32 * 48.0 + 24.0);
                 let district = match (x, z) {
                     (_, -7..=-5) => "FROSTBELL PASS",
@@ -98,19 +101,33 @@ impl WorldStreamer {
                         patrol_a: pad - Vec3::X * 4.0, patrol_b: pad + Vec3::X * 4.0,
                     });
                 }
-                for (offset, height) in grove(coord) {
+                let trees = trees_for(seed,coord,center);
+                for &(offset, height) in &trees {
                     block(offset + Vec3::Y * height * 0.5,
                         Vec3::new(0.32, height * 0.5, 0.32), SlashableProp, cut, 3);
                 }
-                add_canopies(&mut modules, &mut ids, coord, center);
+                add_canopies(&mut modules, &mut ids, coord, center, &trees, seed);
                 // Vary the skyline and leave some blocks as open parkland.
                 let h = 7.0 + Self::seeded_unit(&mut rng) * if z < -1 { 19.0 } else { 9.0 };
-                if guardian.is_none() && (shrine || x >= -1 || z % 2 == 0) {
+                let housing = if legacy { x >= -1 || z % 2 == 0 }
+                    else { roll() < if x <= -2 {0.48} else if z >= 5 {0.58} else {0.88} };
+                if guardian.is_none() && (shrine || housing) {
+                    let first = modules.len();
+                    let (w,d,pitch,home) = if legacy {
+                        (5.5,5.5,3.6,center + Vec3::new(12.5,0.0,-13.5))
+                    } else {
+                        (4.1 + 1.9*roll(), 3.7 + 1.7*roll(), 2.1 + 2.9*roll(),
+                            center + Vec3::new(13.0 + roll()*2.4,0.0,-13.0 - roll()*2.4))
+                    };
+                    let tiles = if !legacy && roll()<0.27 {
+                        if roof==SlateRoofAccent { OrangeTiledRoof } else { SlateRoofAccent }
+                    } else { roof };
+                    let plaster = if z>=5 || (!legacy && roll()<0.45) { WarmPlasterWall } else { WhitePlasterWall };
                     Self::push_sketch_house(&mut modules, &mut ids, coord,
-                        center + Vec3::new(7.0, 0.0, -19.0), center + Vec3::new(18.0, h, -8.0),
-                        3.6, if z >= 5 { WarmPlasterWall } else { WhitePlasterWall }, roof, false, true);
+                        home + Vec3::new(-w,0.0,-d), home + Vec3::new(w,h,d),
+                        pitch, plaster, tiles, !legacy && roll()<0.36, true);
                     // Glazed porch awning, twin red posts and lanterns.
-                    let front = center + Vec3::new(12.5,0.0,-7.0);
+                    let front = home + Vec3::Z*(d+1.0);
                     for side in [-1.0,1.0] {
                         let p = front + Vec3::X*side*2.6;
                         Self::push_box_module(&mut modules,&mut ids,coord,
@@ -122,7 +139,31 @@ impl WorldStreamer {
                     }
                     Self::push_pitched_roof_module(&mut modules,&mut ids,coord,
                         Aabb::new(front+Vec3::new(-3.5,3.25,-1.8),front+Vec3::new(3.5,4.7,1.2)),
-                        roof,cut,3,0.0);
+                        tiles,cut,3,0.0);
+                    if !legacy {
+                        // Painted shutters and a shallow timber balcony, kept non-solid.
+                        for side in [-1.0,1.0] {
+                            let at = front + Vec3::new(side*(w-0.65),0.0,-0.93);
+                            Self::push_box_module(&mut modules,&mut ids,coord,
+                                at+Vec3::new(-0.22,1.7,-0.12),at+Vec3::new(0.22,h-1.2,0.08),
+                                tiles,CollisionLayer::SLICEABLE_WORLD,2,0.0);
+                        }
+                        if h>9.0 && roll()<0.6 {
+                            Self::push_box_module(&mut modules,&mut ids,coord,
+                                front+Vec3::new(-w+0.6,5.1,-1.15),front+Vec3::new(w-0.6,5.34,0.22),
+                                StoneTrim,CollisionLayer::SLICEABLE_WORLD,2,0.0);
+                            for j in -3..=3 {
+                                let at = front+Vec3::X*(j as f32*0.85);
+                                Self::push_box_module(&mut modules,&mut ids,coord,
+                                    at+Vec3::new(-0.08,5.33,0.02),at+Vec3::new(0.08,6.15,0.17),
+                                    SlashableProp,CollisionLayer::SLICEABLE_WORLD,1,0.0);
+                            }
+                            Self::push_box_module(&mut modules,&mut ids,coord,
+                                front+Vec3::new(-2.9,6.12,-0.03),front+Vec3::new(2.9,6.26,0.20),
+                                tiles,CollisionLayer::SLICEABLE_WORLD,2,0.0);
+                        }
+                        orient_home(&mut modules[first..],home,if roll()<0.5 {0} else {3},roll());
+                    }
                 }
                 if !shrine && (x*z) % 3 != 0 {
                     Self::push_authored_tower(&mut modules, &mut ids, coord,
@@ -151,6 +192,49 @@ impl WorldStreamer {
         world.update_streaming(start);
         (world, anchors, Vec::new())
     }
+}
+
+// Quarter turns preserve exact axis-aligned colliders and cut surfaces.
+fn orient_home(parts:&mut [SliceableModule], center:Vec3, turns:u32, shade:f32) {
+    let rotate = |mut v:Vec3| {
+        for _ in 0..turns { v=Vec3::new(v.z,v.y,-v.x); }
+        v
+    };
+    for part in parts {
+        for tri in &mut part.mesh.tris {
+            for p in &mut tri.v { *p = center + rotate(*p-center); }
+            tri.normal=rotate(tri.normal);
+            if matches!(part.material,MaterialKind::WhitePlasterWall|MaterialKind::WarmPlasterWall) {
+                tri.color[0] *= 0.84+0.16*shade;
+                tri.color[1] *= 0.88+0.09*shade;
+                tri.color[2] *= 1.0-0.24*shade;
+            }
+        }
+        let a=center+rotate(part.bounds.min-center);
+        let b=center+rotate(part.bounds.max-center);
+        part.bounds=Aabb::new(a.min(b),a.max(b));
+    }
+}
+
+fn trees_for(seed:u64,coord:(i32,i32),center:Vec3) -> Vec<(Vec3,f32)> {
+    if seed==terrain::LEGACY { return grove(coord).to_vec(); }
+    let mut state = terrain::cell_seed(seed ^ 0xD61A54, coord);
+    let mut roll = || WorldStreamer::seeded_unit(&mut state);
+    let mut trees:Vec<(Vec3,f32)> = Vec::with_capacity(6);
+    let count = 2 + (roll()*3.0) as usize + usize::from(coord.0 < -1 || coord.1 >= 5);
+    for i in 0..count {
+        // Vary density on each bank, leaving terraces and north-side homes clear.
+        let side = if i == 0 || (i>1 && roll()<0.60) {-1.0} else {1.0};
+        for _ in 0..16 {
+            let offset = Vec3::new(side*(8.8+roll()*11.0),0.0,6.5+roll()*13.0);
+            if HUNTS.iter().any(|h| h.arena==coord) && offset.x.abs().max(offset.z)<12.0 { continue; }
+            if trees.iter().any(|(p,_)| p.distance_squared(offset)<5.3*5.3) { continue; }
+            let ground = terrain::height(seed,center+offset).unwrap_or_default();
+            trees.push((offset,ground+4.2+roll()*5.7));
+            break;
+        }
+    }
+    trees
 }
 
 /// Trunks and crowns share the same deterministic placement.
@@ -185,8 +269,11 @@ fn crown(out: &mut Vec<engine_core::mesh_slicer::MeshTri>, p: Vec3, size: Vec3, 
     }
 }
 
-fn add_canopies(out: &mut Vec<SliceableModule>, ids: &mut u64, (x,z): (i32,i32), center: Vec3) {
-    for (i, (offset, h)) in grove((x,z)).into_iter().enumerate() {
+fn add_canopies(out: &mut Vec<SliceableModule>, ids: &mut u64, (x,z): (i32,i32), center: Vec3,
+    trees:&[(Vec3,f32)], seed:u64) {
+    let mut state=terrain::cell_seed(seed ^ 0x5137,(x,z));
+    let mut roll=|| WorldStreamer::seeded_unit(&mut state);
+    for (i, &(offset, h)) in trees.iter().enumerate() {
         let p = center + offset;
         let bloom = match (x,z,i) {
             (_, 2..=7, _) => [1.0, 0.48, 0.09, 1.0],
@@ -196,7 +283,27 @@ fn add_canopies(out: &mut Vec<SliceableModule>, ids: &mut u64, (x,z): (i32,i32),
         };
         let tip = p + Vec3::Y*h;
         let mut mesh = SliceableMesh { tris: Vec::new() };
-        crown(&mut mesh.tris, tip, Vec3::new(3.9,3.0,3.2), bloom);
+        if seed==terrain::LEGACY {
+            crown(&mut mesh.tris, tip, Vec3::new(3.9,3.0,3.2), bloom);
+        } else {
+            let pine = z <= -3 || roll() < 0.16;
+            let radius = if pine { 1.7+roll()*0.84 } else {2.55+roll()*1.29};
+            let height = if pine {3.4+roll()*1.4} else {2.0+roll()*1.39};
+            let mut color=bloom;
+            if pine { color=[0.06,0.35+roll()*0.19,0.25,1.0]; }
+            let tint = 0.79+roll()*0.24;
+            crown(&mut mesh.tris,tip,Vec3::new(radius,height,radius*(0.73+roll()*0.31)),color);
+            // Shear the crown towards the prevailing wind. Keep the same convex
+            // topology so a slash can still generate closed cut caps.
+            let lean = (roll()-0.33)*0.48;
+            for tri in &mut mesh.tris {
+                for p in &mut tri.v { p.x+=(p.y-tip.y)*lean; }
+                tri.normal=(tri.v[1]-tri.v[0]).cross(tri.v[2]-tri.v[0]).normalize_or_zero();
+                let light=tint*(0.83+tri.normal.y*0.21+roll()*0.10);
+                for c in &mut tri.color[..3] { *c *= light; }
+                if z <= -5 && tri.normal.y > 0.48 { tri.color=[0.82,0.93,1.0,1.0]; }
+            }
+        }
         let bounds = mesh.compute_bounds().unwrap();
         let mut piece = SliceableModule::new_box(*ids, (x,z), bounds, MaterialKind::Foliage,
             CollisionLayer::SLICEABLE_WORLD, 3, 0.0);
@@ -234,9 +341,30 @@ pub const HUNTS: [Hunt;3] = [
 mod tests {
     use super::*;
     #[test]
+    fn seeded_groves_repeat_without_blocking_paths() {
+        let center=Vec3::new(24.0,0.0,24.0);
+        let a=trees_for(991,(0,0),center);
+        assert_eq!(a,trees_for(991,(0,0),center));
+        assert_ne!(a,trees_for(993,(0,0),center));
+        assert_eq!(trees_for(terrain::LEGACY,(0,0),center),grove((0,0)).to_vec());
+        for z in -7..=7 {
+            for x in -7..=7 {
+                let grove=trees_for(87,(x,z),center+Vec3::new(x as f32*48.0,0.0,z as f32*48.0));
+                assert!(grove.len()>=2);
+                for (i,(p,_)) in grove.iter().enumerate() {
+                    assert!(p.x.abs()>8.0 && p.z>6.0);
+                    assert!(grove[..i].iter().all(|(q,_)|q.distance(*p)>=5.299));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn trunks_split_and_their_canopies_lose_support() {
         let (mut world,_,_) = WorldStreamer::build_valley(32);
-        let base = Vec3::new(11.0,1.0,36.0);
+        let tree = world.cells[&(0,0)].modules.iter().find(|m|m.material==MaterialKind::SlashableProp && m.layers.is_solid()).unwrap();
+        let mut base = tree.bounds.center();
+        base.y = 1.0;
         let plane = CutPlane::new(base + Vec3::Z*2.0, Vec3::Y, Vec3::NEG_Z,4.0,1.0);
         assert!(world.apply_world_cut(plane,true) > 0);
         let modules = &world.cells[&(0,0)].modules;

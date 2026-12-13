@@ -5,7 +5,7 @@ mod brush_hook;
 use brush_hook::{BrushHook, HookAction};
 use ai::{InkWraith, WraithState};
 use audio::{AudioEngine, AudioOutput, SfxEvent};
-use engine_core::{FixedTimestepClock, GameSettings, FIXED_DT};
+use engine_core::{GraphicsPreset, FixedTimestepClock, GameSettings, FIXED_DT};
 use gameplay_combat::{AttackKind, CombatState, SlashConfig};
 use gameplay_paint::{PaintActionResult, PaintSystem};
 use gameplay_player::{Flow, Trick, MovementConfig, PlayerState};
@@ -106,6 +106,10 @@ impl GameApp {
             world.update_streaming(player.position);
         }
 
+        // Earlier builds exposed no preset selector. Start conservatively on mobile.
+        if cfg!(target_os = "android") && !settings.graphics_selected {
+            settings.apply_preset(GraphicsPreset::Low);
+        }
         Self {
             window: None,
             renderer: None,
@@ -146,13 +150,23 @@ impl GameApp {
         }
     }
 
+    fn valley_seed() -> u64 {
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_or(1, |t| t.as_nanos() as u64);
+        if seed == world_streaming::terrain::LEGACY { 1 } else { seed.max(1) }
+    }
+
     fn enter_map(&mut self, open: bool) {
         if self.open_world != open {
             self.autosave();
             self.open_world = open;
             let saved = self.save_manager.load(open as u8).ok();
             self.level_number = saved.as_ref().map_or(1, |s| s.level_number.clamp(1, CAMPAIGN_LEVELS));
-            self.world_seed = saved.as_ref().map_or(0xA11C_E50D_1234_BEEF, |s| s.world_seed);
+            let migrate = open && saved.as_ref().is_some_and(|s|
+                s.world_seed == world_streaming::terrain::LEGACY && s.world_cuts.is_empty());
+            self.world_seed = if open && (saved.is_none() || migrate) {
+                Self::valley_seed()
+            } else { saved.as_ref().map_or(0xA11C_E50D_1234_BEEF, |s| s.world_seed) };
             self.day_phase = saved.as_ref().map_or(0.43, |s| s.day_phase);
             self.player = PlayerState::default();
             self.discovered.clear();
@@ -160,11 +174,13 @@ impl GameApp {
             self.rebuild_level(false);
             if let Some(slot) = saved {
                 self.player = slot.player_state;
+                if migrate { self.player.respawn_at_checkpoint(); }
                 self.discovered = slot.collectibles;
                 self.world.replay_cut_history(&slot.world_cuts);
                 self.world.update_streaming(self.player.position);
                 self.checkpoint_cut_count = slot.checkpoint_cut_count;
             }
+            if open { self.autosave(); }
         }
         self.screen = ScreenState::InGameHud;
     }
@@ -244,6 +260,7 @@ impl GameApp {
             self.checkpoint_cut_count = 0;
         }
         world.update_streaming(self.player.position);
+        if let Some(renderer) = self.renderer.as_mut() { renderer.clear_scenery(); }
         self.world = world;
         self.checkpoint_flash = 0.5;
     }
@@ -255,6 +272,10 @@ impl GameApp {
     }
 
     fn restart_level(&mut self) {
+        // Old saves with cuts keep their layout until the player resets structures.
+        if self.open_world && self.world_seed == world_streaming::terrain::LEGACY {
+            self.world_seed = Self::valley_seed();
+        }
         self.rebuild_level(false);
         self.screen = ScreenState::InGameHud;
         self.autosave();
@@ -415,7 +436,9 @@ impl GameApp {
         // 2. Player traversal
         let p_events = self
             .player
-            .step(&frame_input, &colliders, &self.movement_cfg, FIXED_DT);
+            .step_on_surface(&frame_input, &colliders, &self.movement_cfg, FIXED_DT, |p| {
+                if self.open_world { world_streaming::terrain::height(self.world_seed,p) } else { None }
+            });
         // Apply rope constraints AFTER ordinary movement, so collision/movement
         // cannot erase the web's tension and pull every fixed tick.
         if self.brush_hook.tick(&mut self.player, frame_input.move_vec,
@@ -826,6 +849,25 @@ impl ApplicationHandler for GameApp {
                                             else { self.story_page += 1; }
                                         }
                                         MenuAction::SkipStory => { self.screen = ScreenState::InGameHud; },
+                                        MenuAction::CycleGraphics => {
+                                            let preset = match self.settings.graphics_preset {
+                                                GraphicsPreset::Low => GraphicsPreset::Balanced,
+                                                GraphicsPreset::Balanced => GraphicsPreset::High,
+                                                GraphicsPreset::High => GraphicsPreset::Low,
+                                            };
+                                            self.settings.apply_preset(preset);
+                                            self.settings.graphics_selected = true;
+                                            self.autosave();
+                                            // Startup reads slot zero, including after a valley session.
+                                            if self.open_world {
+                                                if let Ok(mut campaign) = self.save_manager.load(0) {
+                                                    campaign.settings = self.settings.clone();
+                                                    if let Err(e) = self.save_manager.save_atomic(&campaign) {
+                                                        log::warn!("Saving graphics choice failed: {e}");
+                                                    }
+                                                }
+                                            }
+                                        }
                                         MenuAction::ToggleReducedMotion => {
                                             self.settings.reduced_motion = !self.settings.reduced_motion;
                                             self.autosave();
@@ -995,15 +1037,24 @@ impl ApplicationHandler for GameApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(win) = &self.window else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        let fps = self.settings.fps_cap.clamp(15, 60);
+        let deadline = self.last_frame + std::time::Duration::from_secs_f64(1.0 / fps as f64);
+        if Instant::now() >= deadline {
             win.request_redraw();
+            event_loop.set_control_flow(ControlFlow::Wait);
+        } else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         }
     }
 }
 
 pub fn run_event_loop(event_loop: EventLoop<()>, save_dir: PathBuf) {
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = GameApp::new(save_dir);
     let _ = event_loop.run_app(&mut app);
 }
@@ -1052,6 +1103,37 @@ mod level_progression_tests {
         assert_eq!(app.hunts,[3,1,0]);
         assert!(app.player.abilities.double_jump_unlocked);
         assert!(!app.enemies.iter().any(|w| w.id == HUNTS[0].id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_cuts_survive_until_reset_and_new_seed_persists() {
+        let dir = std::env::temp_dir().join("inkbound_valley_migration");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = GameApp::new(dir.clone());
+        app.enter_map(true);
+        app.world_seed = world_streaming::terrain::LEGACY;
+        app.rebuild_level(false);
+        app.discovered = vec!["wind_4".into()];
+        app.hunts = [1,2,3];
+        let point = app.world.cells.values().flat_map(|c| c.modules.iter())
+            .find(|m| m.remaining_cuts > 0 && m.material == world_streaming::MaterialKind::WarmPlasterWall)
+            .unwrap().bounds.center();
+        app.world.update_streaming(point);
+        let cut = CutPlane::new(point, Vec3::Y, Vec3::NEG_Z, 8., 12.);
+        assert!(app.world.apply_world_cut(cut, true) > 0);
+        app.enter_map(false);
+        app.enter_map(true);
+        assert_eq!(app.world_seed, world_streaming::terrain::LEGACY);
+        assert_eq!(app.world.cut_history.len(), 1);
+        app.restart_level();
+        let seed = app.world_seed;
+        assert_ne!(seed, world_streaming::terrain::LEGACY);
+        app.enter_map(false);
+        app.enter_map(true);
+        assert_eq!(app.world_seed, seed);
+        assert_eq!(app.hunts, [1,2,3]);
+        assert_eq!(app.discovered, ["wind_4"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

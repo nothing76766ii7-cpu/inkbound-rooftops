@@ -3,6 +3,7 @@
 
 pub mod campaign;
 mod valley;
+pub mod terrain;
 pub use valley::{grove, HUNTS};
 pub use campaign::{atmosphere, level_theme, story_beat, CAMPAIGN_LEVELS};
 
@@ -98,6 +99,19 @@ pub struct SliceableModule {
     pub rubble_lifetime: Option<f32>,
 }
 
+// Parse each embedded OBJ once. Rebuild normals after nonuniform scaling.
+fn fitted_mesh(cache:&'static std::sync::OnceLock<Option<SliceableMesh>>, source:&str,
+    bounds:Aabb, color:[f32;4]) -> Option<SliceableMesh> {
+    let unit = cache.get_or_init(|| SliceableMesh::from_obj_scaled(source,
+        Aabb::new(Vec3::ZERO,Vec3::splat(16.0)),[1.0;4]).ok()).as_ref()?;
+    let extent = (bounds.max-bounds.min) / 16.0;
+    let tris = unit.tris.iter().filter_map(|t| {
+        let [a,b,c] = t.v.map(|p| bounds.min + p*extent);
+        engine_core::mesh_slicer::MeshTri::new(a,b,c,color,false)
+    }).collect();
+    Some(SliceableMesh { tris })
+}
+
 impl SliceableModule {
     pub fn new_box(
         id: u64,
@@ -144,10 +158,11 @@ impl SliceableModule {
         floor_y: f32,
     ) -> Self {
         // Use authored 120-triangle watertight roof mesh (OBJ), not a 6-tri pyramid.
-        let mesh = SliceableMesh::from_obj_scaled(
+        static ROOF: std::sync::OnceLock<Option<SliceableMesh>> = std::sync::OnceLock::new();
+        let mesh = fitted_mesh(&ROOF,
             include_str!("../../../assets/models/terracotta_roof.obj"), bounds,
             material.exterior_color(),
-        ).unwrap_or_else(|_| SliceableMesh::from_pitched_roof(bounds, material.exterior_color()));
+        ).unwrap_or_else(|| SliceableMesh::from_pitched_roof(bounds, material.exterior_color()));
         let mass = (mesh.approx_volume() * 80.0).clamp(15.0, 2500.0);
         Self {
             id,
@@ -176,6 +191,9 @@ impl SliceableModule {
     /// Rotated world-space AABB. The previous implementation ignored angular
     /// tumble, causing large sliced pieces to clip through buildings.
     pub fn world_bounds(&self) -> Aabb {
+        if !self.is_dynamic && self.offset == Vec3::ZERO && self.rotation == Quat::IDENTITY {
+            return self.bounds;
+        }
         let c = self.bounds.center() + self.offset;
         let h = (self.bounds.max - self.bounds.min) * 0.5;
         let x = self.rotation * Vec3::X;
@@ -482,7 +500,8 @@ impl WorldStreamer {
         *next_id += 1;
         let mat = MaterialKind::StoneTrim;
         let mut piece = SliceableModule::new_box(id, cell_id, bounds, mat, layers, cuts, floor_y);
-        if let Ok(mesh) = SliceableMesh::from_obj_scaled(
+        static TOWER: std::sync::OnceLock<Option<SliceableMesh>> = std::sync::OnceLock::new();
+        if let Some(mesh) = fitted_mesh(&TOWER,
             include_str!("../../../assets/models/sandstone_tower.obj"), bounds, mat.exterior_color(),
         ) {
             piece.mass = (mesh.approx_volume() * 130.0).clamp(15.0,4000.0);
@@ -1308,6 +1327,12 @@ impl WorldStreamer {
                 total_mods += cell.modules.len();
                 continue;
             }
+            // Untouched cells need neither bounds transforms nor a support allocation.
+            if !cell.modules.iter().any(|m| (m.is_dynamic && !m.sleeping)
+                || m.rubble_lifetime.is_some() || m.cut_glow_timer > 0.0 || m.suspense_timer > 0.0) {
+                total_mods += cell.modules.len();
+                continue;
+            }
             // Take a snapshot so fragments can hit still-standing roofs, not just floor_y.
             let stationary: Vec<(u64, Aabb)> = cell.modules.iter()
                 .filter(|m| !m.is_dynamic && m.layers.intersects(CollisionLayer::STRUCTURAL))
@@ -1402,6 +1427,24 @@ impl WorldStreamer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_models_match_direct_import() {
+        static ROOF: std::sync::OnceLock<Option<SliceableMesh>> = std::sync::OnceLock::new();
+        static TOWER: std::sync::OnceLock<Option<SliceableMesh>> = std::sync::OnceLock::new();
+        for (cache, source) in [
+            (&ROOF, include_str!("../../../assets/models/terracotta_roof.obj")),
+            (&TOWER, include_str!("../../../assets/models/sandstone_tower.obj")),
+        ] {
+            let bounds = Aabb::new(Vec3::new(-23., 3., 18.), Vec3::new(-11., 7., 32.));
+            let direct = SliceableMesh::from_obj_scaled(source, bounds, [1.;4]).unwrap();
+            let cached = fitted_mesh(cache, source, bounds, [1.;4]).unwrap();
+            assert_eq!(direct.tris.len(), cached.tris.len());
+            for (a,b) in direct.tris.iter().zip(&cached.tris) {
+                for i in 0..3 { assert!(a.v[i].distance(b.v[i]) < 0.0001); }
+            }
+        }
+    }
 
     #[test]
     fn seeded_level_courses_have_reachable_route_and_checkpoints() {

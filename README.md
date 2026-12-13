@@ -2,6 +2,12 @@
 
 Choose **Open World** on the main menu (Enter on desktop). **Continue Campaign** loads the separate 24-level campaign. Open World uses slot 1 and the campaign uses slot 0.
 
+## Android performance and world generation
+
+Use Settings to cycle graphics presets. Android starts on Low until you select a preset. Low targets 30 FPS and renders the 3D view at 70% resolution, capped at 1280 pixels on the long side. It skips outlines and shadow maps and shortens the view distance. Balanced uses 85% resolution and High uses native resolution. Both target 60 FPS. The HUD stays at native resolution throughout.
+
+Each new valley saves its own random seed for hills, tree groves and houses. Shrine locations and the main rooftop routes stay fixed. Older valleys without recorded cuts update automatically at your checkpoint. If you have recorded cuts, **Pause → Return to Center** clears structural damage and switches to the new landscape while keeping discoveries and hunt progress.
+
 ## Exploring the valley
 
 Visit 25 rooftop shrines in any order across nine districts. On the north-up map, the white arrow shows your heading. Orange marks are undiscovered shrines and teal marks are visited shrines. Step onto the center of a shrine to set your checkpoint. The first visit restores health and pigment. You can continue exploring after lighting all 25.

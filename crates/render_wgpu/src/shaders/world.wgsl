@@ -36,6 +36,7 @@ fn atlas_detail(world: vec3<f32>, normal: vec3<f32>, index: f32) -> vec3<f32> {
 }
 
 fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if camera.camera_pos.w < 0.5 { return 1.0; }
     let clip = shadow.light_view_proj * vec4<f32>(world, 1.0);
     if clip.w <= 0.0 { return 1.0; }
     let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, -clip.y / clip.w * 0.5 + 0.5);
@@ -183,9 +184,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let meadow_tone = sin(p.x*0.47+sin(p.y*0.31)) + 0.7*cos(p.y*0.73-p.x*0.21);
         let grass = mix(vec3<f32>(0.16,0.53,0.21),vec3<f32>(0.51,0.78,0.17),
             smoothstep(-0.74,0.55,meadow_tone));
-        let lane = abs(fract(p/48.0)-vec2<f32>(0.5))*48.0;
+        let bend = vec2<f32>(sin(p.y*0.082+sin(p.y*0.037)),cos(p.x*0.077+sin(p.x*0.055)));
+        let lane = abs(fract((p + 2.5*bend)/48.0)-vec2<f32>(0.5))*48.0;
         let road = 1.0-smoothstep(2.1,2.35,min(lane.x,lane.y)+0.23*meadow_tone);
-        base_rgb = mix(grass,vec3<f32>(0.85,0.67,0.39),road);
+        let hill = smoothstep(0.15,2.8,in.world_pos.y);
+        let upland = mix(grass,vec3<f32>(0.67,0.79,0.26),hill*0.5);
+        let frost = smoothstep(197.0,275.0,-p.y+meadow_tone*6.0);
+        let leaves = smoothstep(213.0,280.0,p.y+meadow_tone*7.0);
+        let meadow = mix(mix(upland,vec3<f32>(0.78,0.89,0.96),frost),
+            vec3<f32>(0.77,0.42,0.12),leaves*0.66);
+        base_rgb = mix(meadow,vec3<f32>(0.85,0.67,0.39),road);
     }
     if in.material >= 0.0 {
         let tex = atlas_detail(in.world_pos, n, in.material);
@@ -236,8 +244,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     rgb = rgb * (0.92 + sky_fill) + vec3<f32>(0.32, 0.18, 0.10) * warm_bounce;
     // Low-amplitude material grain gives plaster/stone visual depth without
     // texture fetches, important on memory-limited Android devices.
-    let grain = fract(sin(dot(floor(in.world_pos.xz * 4.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    rgb = rgb * (0.974 + grain * 0.026);
+    if camera.camera_pos.w >= 0.5 {
+        let grain = fract(sin(dot(floor(in.world_pos.xz * 4.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        rgb = rgb * (0.974 + grain * 0.026);
+    }
 
     // Day-night illumination: at midnight cool moonlight replaces harsh diffuse.
     let day = camera.env_sky.w;
