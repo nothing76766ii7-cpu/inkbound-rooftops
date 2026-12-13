@@ -862,7 +862,8 @@ impl ApplicationHandler for GameApp {
                         TouchPhase::Moved => {
                             self.input.on_touch_move(id, norm, aspect, &self.settings);
                         }
-                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                        TouchPhase::Cancelled => self.input.cancel_touch(id),
+                        TouchPhase::Ended => {
                             self.input.on_touch_up(id, norm);
                         }
                     }

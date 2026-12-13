@@ -110,6 +110,7 @@ pub struct InputRouter {
     pending_heavy_slash: bool,
     pending_dim_slash: bool,
     pending_cut_angle: f32,
+    cut_aspect: f32,
     pending_paint_toggle: bool,
     pending_interact: bool,
     pending_pause: bool,
@@ -134,6 +135,7 @@ impl Default for InputRouter {
             pending_light_slash: false,
             pending_heavy_slash: false,
             pending_dim_slash: false,
+            cut_aspect: 1.0,
             pending_cut_angle: 0.24, // Slight dramatic diagonal cut by default
             pending_paint_toggle: false,
             pending_interact: false,
@@ -235,6 +237,7 @@ impl InputRouter {
                         self.pending_jump = true;
                         self.jump_held = true;
                     }
+                    TouchButton::DimensionalSlash => self.cut_aspect = aspect,
                     TouchButton::Dash => self.pending_dash = true,
                     // Fire light slashes on touchdown for immediate Android response.
                     // Holding remains a charged follow-up heavy cut on release.
@@ -349,7 +352,7 @@ impl InputRouter {
                     }
                     TouchButton::DimensionalSlash => {
                         // Swipe vector chooses cut-plane angle; quick tap uses clean diagonal cut
-                        let drag = norm_pos - start_pos;
+                        let drag = (norm_pos - start_pos) * Vec2::new(self.cut_aspect, 1.0);
                         if drag.length() > 0.03 {
                             self.pending_cut_angle = (-drag.y).atan2(drag.x);
                         } else {
@@ -366,6 +369,13 @@ impl InputRouter {
                     _ => {}
                 }
             }
+        }
+    }
+
+    pub fn cancel_touch(&mut self, id: u64) {
+        if matches!(self.pointers.remove(&id), Some(PointerRole::Button { button: TouchButton::Jump, .. })) {
+            self.jump_held = self.pointers.values().any(|role|
+                matches!(role, PointerRole::Button { button: TouchButton::Jump, .. }));
         }
     }
 
@@ -469,7 +479,7 @@ impl InputRouter {
                         }
                         TouchButton::DimensionalSlash => {
                             world_cut_previewing = true;
-                            let drag = *current_pos - *start_pos;
+                            let drag = (*current_pos - *start_pos) * Vec2::new(self.cut_aspect, 1.0);
                             if drag.length() > 0.03 {
                                 world_cut_angle = (-drag.y).atan2(drag.x);
                             } else {
@@ -533,6 +543,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_swipe_does_not_launch_a_cut() {
+        let mut router = InputRouter::default();
+        router.on_touch_down(1,Vec2::new(0.73,0.65),2.0,&GameSettings::default());
+        assert!(router.sample(0.1).world_cut_previewing);
+        router.cancel_touch(1);
+        let frame = router.sample(0.016);
+        assert!(!frame.world_cut_previewing && !frame.dimensional_slash_released);
+    }
+
+    #[test]
     fn world_cut_hold_previews_angle_and_release_commits() {
         let settings = GameSettings::default();
         let mut router = InputRouter::default();
@@ -547,5 +567,8 @@ mod tests {
         router.on_touch_up(1, cut_btn + Vec2::new(0.08, -0.04));
         let commit = router.sample(0.016);
         assert!(commit.dimensional_slash_released);
+        let expected = 0.04_f32.atan2(0.08 * aspect);
+        assert!((preview.world_cut_angle-expected).abs()<0.0001);
+        assert!((commit.world_cut_angle-preview.world_cut_angle).abs()<0.0001);
     }
 }
