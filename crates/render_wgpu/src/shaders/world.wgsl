@@ -36,6 +36,7 @@ fn atlas_detail(world: vec3<f32>, normal: vec3<f32>, index: f32) -> vec3<f32> {
 }
 
 fn sun_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if camera.camera_pos.w < 0.5 { return 1.0; }
     let clip = shadow.light_view_proj * vec4<f32>(world, 1.0);
     if clip.w <= 0.0 { return 1.0; }
     let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, -clip.y / clip.w * 0.5 + 0.5);

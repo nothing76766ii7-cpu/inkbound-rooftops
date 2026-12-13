@@ -176,6 +176,9 @@ impl SliceableModule {
     /// Rotated world-space AABB. The previous implementation ignored angular
     /// tumble, causing large sliced pieces to clip through buildings.
     pub fn world_bounds(&self) -> Aabb {
+        if !self.is_dynamic && self.offset == Vec3::ZERO && self.rotation == Quat::IDENTITY {
+            return self.bounds;
+        }
         let c = self.bounds.center() + self.offset;
         let h = (self.bounds.max - self.bounds.min) * 0.5;
         let x = self.rotation * Vec3::X;
@@ -1305,6 +1308,12 @@ impl WorldStreamer {
         let mut impact_count = 0u32;
         for cell in self.cells.values_mut() {
             if self.level_number == 0 && cell.lod == LodLevel::Unloaded {
+                total_mods += cell.modules.len();
+                continue;
+            }
+            // Untouched cells need neither bounds transforms nor a support allocation.
+            if !cell.modules.iter().any(|m| (m.is_dynamic && !m.sleeping)
+                || m.rubble_lifetime.is_some() || m.cut_glow_timer > 0.0 || m.suspense_timer > 0.0) {
                 total_mods += cell.modules.len();
                 continue;
             }

@@ -13,6 +13,8 @@
 mod skinned;
 mod landscape;
 mod cast;
+mod scale;
+mod scenery;
 
 use ai::{InkWraith, WraithState};
 use bytemuck::{Pod, Zeroable};
@@ -135,6 +137,9 @@ pub struct SketchRenderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth_view: wgpu::TextureView,
+    scaler: scale::Scaler,
+    scenery: scenery::Cache,
+    streams: [Option<wgpu::Buffer>;3],
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     shadow_buffer: wgpu::Buffer,
@@ -503,7 +508,11 @@ impl SketchRenderer {
             cache: None,
         });
 
+        let scaler = scale::Scaler::new(&device,format,(width,height));
         Ok(Self {
+            scaler,
+            scenery: Default::default(),
+            streams: [None,None,None],
             surface,
             device,
             queue,
@@ -543,6 +552,8 @@ impl SketchRenderer {
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
+    pub fn clear_scenery(&mut self) { self.scenery.clear(); }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -551,7 +562,7 @@ impl SketchRenderer {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        self.depth_view = Self::create_depth_view(&self.device, width, height);
+        self.scaler.size = (0,0);
     }
 
     pub fn aspect(&self) -> f32 {
@@ -583,6 +594,12 @@ impl SketchRenderer {
         let dt = now.duration_since(self.animation_last_frame).as_secs_f32().clamp(0.0, 0.05);
         self.animation_last_frame = now;
         self.animation_time += dt;
+        let low = settings.graphics_preset == engine_core::GraphicsPreset::Low;
+        let target_size = scale::dimensions(self.size, settings);
+        if target_size != self.scaler.size {
+            self.scaler.resize(&self.device,&self.config,target_size);
+            self.depth_view = Self::create_depth_view(&self.device,target_size.0,target_size.1);
+        }
         let output = self.surface.get_current_texture()?;
         let view = output
             .texture
@@ -593,7 +610,7 @@ impl SketchRenderer {
 
         let uniform = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
+            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, if low { 0.0 } else { 1.0 }],
             fx_params: [
                 combat.dimensional_rift_intensity,
                 if settings.reduced_motion { 0.0 } else { speed_factor },
@@ -602,7 +619,7 @@ impl SketchRenderer {
             ],
             env_sky: [atmosphere.sky[0], atmosphere.sky[1], atmosphere.sky[2], atmosphere.daylight],
             env_fog: [atmosphere.fog[0], atmosphere.fog[1], atmosphere.fog[2], atmosphere.fog_near],
-            env_sun: [atmosphere.sun_direction.x, atmosphere.sun_direction.y, atmosphere.sun_direction.z, atmosphere.fog_range],
+            env_sun: [atmosphere.sun_direction.x, atmosphere.sun_direction.y, atmosphere.sun_direction.z, if low { atmosphere.fog_range.min(62.0) } else { atmosphere.fog_range }],
             env_tint: [atmosphere.tint[0], atmosphere.tint[1], atmosphere.tint[2],
                 if settings.reduced_motion { 0.0 } else { self.animation_time }],
         };
@@ -616,42 +633,8 @@ impl SketchRenderer {
 
         // 1. Render all real arbitrary-triangle `SliceableModule` meshes (including freshly cut halves!)
         let mut world_verts: Vec<WorldVertex> = Vec::with_capacity(12288);
-        for cell in world.cells.values() {
-            if cell.lod == LodLevel::Unloaded {
-                continue;
-            }
-            for m in &cell.modules {
-                if world.level_number == 0 && cell.lod == LodLevel::Lod1Silhouette
-                    && !m.layers.is_solid() && m.material != MaterialKind::Foliage
-                    && m.material != MaterialKind::CheckpointShrine {
-                    continue;
-                }
-                let pivot = m.bounds.center();
-                let glow = (m.cut_glow_timer / 0.65).clamp(0.0, 1.0);
-                for tri in &m.mesh.tris {
-                    let mut col = tri.color;
-                    // Brief luminous orange/white glow on freshly sliced cross-section caps (PRD v3.0)
-                    if tri.is_cut_face && glow > 0.01 {
-                        col = [
-                            col[0] + (1.0 - col[0]) * glow * 0.75,
-                            col[1] + (0.62 - col[1]) * glow * 0.65,
-                            col[2] + (0.28 - col[2]) * glow * 0.55,
-                            1.0,
-                        ];
-                    }
-                    let n = (m.rotation * tri.normal).normalize_or_zero().to_array();
-                    for &v in &tri.v {
-                        let world_p = pivot + m.rotation * (v - pivot) + m.offset;
-                        world_verts.push(WorldVertex {
-                            position: world_p.to_array(),
-                            normal: n,
-                            color: col,
-                            material: if tri.is_cut_face { 1.0 } else { material_index(m.material) },
-                        });
-                    }
-                }
-            }
-        }
+        let visible = scenery::prepare(&mut self.scenery, &self.device, world,
+            &mut world_verts, camera_pos, look_dir, low);
 
         // 2. Render active paint platforms & strokes
         for anchor in &paint.platform_anchors {
@@ -739,40 +722,11 @@ impl SketchRenderer {
             }
         }
 
-        let world_vbuf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("World Vertex Buffer"),
-                contents: bytemuck::cast_slice(&world_verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-
-        let vfx_vbuf = if !vfx_verts.is_empty() {
-            Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("VFX Vertex Buffer"),
-                contents: bytemuck::cast_slice(&vfx_verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            }))
-        } else {
-            None
-        };
-
-        let hud_verts: Vec<HudVertex> = ui_verts
-            .iter()
-            .map(|v| HudVertex {
-                position: v.pos,
-                color: v.color,
-            })
-            .collect();
-        let hud_vbuf = if !hud_verts.is_empty() {
-            Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("HUD Vertex Buffer"),
-                contents: bytemuck::cast_slice(&hud_verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            }))
-        } else {
-            None
-        };
+        let hud_verts: Vec<_> = ui_verts.iter().map(|v| HudVertex { pos:v.pos,color:v.color }).collect();
+        let [main, effects, hud] = &mut self.streams;
+        let world_vbuf = scenery::stream(main,&self.device,&self.queue,&world_verts).expect("sky geometry");
+        let vfx_vbuf = scenery::stream(effects,&self.device,&self.queue,&vfx_verts);
+        let hud_vbuf = scenery::stream(hud,&self.device,&self.queue,&hud_verts);
 
         let mut encoder = self
             .device
@@ -781,7 +735,7 @@ impl SketchRenderer {
             });
 
         // Shadow-map pass: all buildings, roof tiles, cut halves, props and enemies.
-        if shadow_vertex_count > 0 {
+        if !low && shadow_vertex_count > 0 {
             let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Shadow Map Pass"), color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -793,6 +747,11 @@ impl SketchRenderer {
             });
             shadow_pass.set_pipeline(&self.shadow_pipeline);
             shadow_pass.set_bind_group(0, &self.shadow_bind_group, &[]);
+            for id in &visible {
+                let batch = &self.scenery[id];
+                shadow_pass.set_vertex_buffer(0,batch.buffer.slice(..));
+                shadow_pass.draw(0..batch.count,0..1);
+            }
             shadow_pass.set_vertex_buffer(0, world_vbuf.slice(..));
             shadow_pass.draw(0..shadow_vertex_count as u32, 0..1);
         }
@@ -801,7 +760,7 @@ impl SketchRenderer {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("3D Sketchbook World Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: self.scaler.view(&view),
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -827,18 +786,28 @@ impl SketchRenderer {
 
             if !world_verts.is_empty() {
                 rpass.set_bind_group(0, &self.camera_bind_group, &[]);
-                rpass.set_vertex_buffer(0, world_vbuf.slice(..));
-
                 rpass.set_pipeline(&self.world_pipeline);
+                for id in &visible {
+                    let batch = &self.scenery[id];
+                    rpass.set_vertex_buffer(0,batch.buffer.slice(..));
+                    rpass.draw(0..batch.count,0..1);
+                }
+                rpass.set_vertex_buffer(0, world_vbuf.slice(..));
                 rpass.draw(0..world_verts.len() as u32, 0..1);
 
                 if settings.outline_enabled {
                     rpass.set_pipeline(&self.outline_pipeline);
+                    for id in &visible {
+                        let batch = &self.scenery[id];
+                        rpass.set_vertex_buffer(0,batch.buffer.slice(..));
+                        rpass.draw(0..batch.count,0..1);
+                    }
+                    rpass.set_vertex_buffer(0, world_vbuf.slice(..));
                     rpass.draw(0..outline_count as u32, 0..1);
                 }
             }
 
-            if let Some(ref vb) = vfx_vbuf {
+            if let Some(vb) = vfx_vbuf {
                 rpass.set_bind_group(0, &self.camera_bind_group, &[]);
                 rpass.set_pipeline(&self.vfx_pipeline);
                 rpass.set_vertex_buffer(0, vb.slice(..));
@@ -846,7 +815,8 @@ impl SketchRenderer {
             }
         }
 
-        if let Some(ref hb) = hud_vbuf {
+        self.scaler.present(&mut encoder,&view);
+        if let Some(hb) = hud_vbuf {
             let mut hpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("2D Vector HUD Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

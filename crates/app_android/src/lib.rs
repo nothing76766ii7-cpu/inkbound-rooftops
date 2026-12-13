@@ -5,7 +5,7 @@ mod brush_hook;
 use brush_hook::{BrushHook, HookAction};
 use ai::{InkWraith, WraithState};
 use audio::{AudioEngine, AudioOutput, SfxEvent};
-use engine_core::{FixedTimestepClock, GameSettings, FIXED_DT};
+use engine_core::{GraphicsPreset, FixedTimestepClock, GameSettings, FIXED_DT};
 use gameplay_combat::{AttackKind, CombatState, SlashConfig};
 use gameplay_paint::{PaintActionResult, PaintSystem};
 use gameplay_player::{Flow, Trick, MovementConfig, PlayerState};
@@ -106,6 +106,10 @@ impl GameApp {
             world.update_streaming(player.position);
         }
 
+        // Earlier builds exposed no preset selector. Start conservatively on mobile.
+        if cfg!(target_os = "android") && !settings.graphics_selected {
+            settings.apply_preset(GraphicsPreset::Low);
+        }
         Self {
             window: None,
             renderer: None,
@@ -244,6 +248,7 @@ impl GameApp {
             self.checkpoint_cut_count = 0;
         }
         world.update_streaming(self.player.position);
+        if let Some(renderer) = self.renderer.as_mut() { renderer.clear_scenery(); }
         self.world = world;
         self.checkpoint_flash = 0.5;
     }
@@ -826,6 +831,25 @@ impl ApplicationHandler for GameApp {
                                             else { self.story_page += 1; }
                                         }
                                         MenuAction::SkipStory => { self.screen = ScreenState::InGameHud; },
+                                        MenuAction::CycleGraphics => {
+                                            let preset = match self.settings.graphics_preset {
+                                                GraphicsPreset::Low => GraphicsPreset::Balanced,
+                                                GraphicsPreset::Balanced => GraphicsPreset::High,
+                                                GraphicsPreset::High => GraphicsPreset::Low,
+                                            };
+                                            self.settings.apply_preset(preset);
+                                            self.settings.graphics_selected = true;
+                                            self.autosave();
+                                            // Startup reads slot zero, including after a valley session.
+                                            if self.open_world {
+                                                if let Ok(mut campaign) = self.save_manager.load(0) {
+                                                    campaign.settings = self.settings.clone();
+                                                    if let Err(e) = self.save_manager.save_atomic(&campaign) {
+                                                        log::warn!("Saving graphics choice failed: {e}");
+                                                    }
+                                                }
+                                            }
+                                        }
                                         MenuAction::ToggleReducedMotion => {
                                             self.settings.reduced_motion = !self.settings.reduced_motion;
                                             self.autosave();
@@ -995,15 +1019,24 @@ impl ApplicationHandler for GameApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(win) = &self.window else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        let fps = self.settings.fps_cap.clamp(15, 60);
+        let deadline = self.last_frame + std::time::Duration::from_secs_f64(1.0 / fps as f64);
+        if Instant::now() >= deadline {
             win.request_redraw();
+            event_loop.set_control_flow(ControlFlow::Wait);
+        } else {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         }
     }
 }
 
 pub fn run_event_loop(event_loop: EventLoop<()>, save_dir: PathBuf) {
-    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = GameApp::new(save_dir);
     let _ = event_loop.run_app(&mut app);
 }
