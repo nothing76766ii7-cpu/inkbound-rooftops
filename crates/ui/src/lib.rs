@@ -42,6 +42,8 @@ pub enum SettingsTab {
 /// Interactive menu actions returned when tapping menu buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
+    Explore,
+    Campaign,
     ResumeOrPlay,
     RestartCheckpoint,
     RestartLevel,
@@ -59,9 +61,46 @@ pub enum MenuAction {
     SkipStory,
 }
 
+#[derive(Debug, Clone)]
+pub struct ValleyMap {
+    pub position: glam::Vec2,
+    pub direction: glam::Vec2,
+    pub discovered: u16,
+}
+
+impl ValleyMap {
+    fn draw(&self, verts: &mut Vec<UiVert>, aspect: f32) {
+        use glam::Vec2;
+        let center = Vec2::new(0.786, 0.124);
+        let scale = Vec2::new(0.092 / aspect, 0.092);
+        let origin = center - scale;
+        push_rect(verts, origin.x, origin.y, scale.x * 2.0, scale.y * 2.0, [0.035, 0.10, 0.14, 0.86]);
+        for k in -4..=4 {
+            let t = k as f32 / 4.5;
+            for axis in [Vec2::X, Vec2::Y] {
+                let p = center + axis * scale * t;
+                let d = (Vec2::ONE - axis) * scale * 0.89;
+                push_line(verts, (p-d).to_array(), (p+d).to_array(), 0.0012, aspect,
+                    [0.54, 0.83, 0.76, 0.42]);
+            }
+        }
+        for i in 0..9 {
+            let p = center + scale * Vec2::new((i%3) as f32 - 1.0, (i/3) as f32 - 1.0) * (2.0/3.0);
+            let color = if self.discovered & (1 << i) != 0 { Palette::PAINT_TEAL } else { Palette::ROOF_ORANGE };
+            push_circle(verts, p.x, p.y, 0.008, aspect, 10, color);
+        }
+        let p = center + scale * self.position.clamp(-Vec2::ONE, Vec2::ONE);
+        let d = self.direction * scale;
+        let side = Vec2::new(-self.direction.y, self.direction.x) * scale;
+        push_tri(verts, (p+d*0.18).to_array(), (p-d*0.09+side*0.09).to_array(),
+            (p-d*0.09-side*0.09).to_array(), Palette::PAPER);
+    }
+}
+
 /// Snapshot of gameplay telemetry rendered onto the sketchbook HUD.
 #[derive(Debug, Clone)]
 pub struct HudSnapshot {
+    pub valley: Option<ValleyMap>,
     pub region_name: String,
     pub stage_name: String,
     pub route_progress: usize,
@@ -103,6 +142,7 @@ pub struct HudSnapshot {
 impl Default for HudSnapshot {
     fn default() -> Self {
         Self {
+            valley: None,
             region_name: "INKWELL CANALS".to_owned(),
             stage_name: "THE FIRST MARK".to_owned(),
             route_progress: 1,
@@ -194,9 +234,9 @@ pub fn hit_test_menu(screen: ScreenState, x: f32, y: f32) -> Option<MenuAction> 
         })
     } else {
         Some(match index {
-            0 => MenuAction::ResumeOrPlay,
+            0 => MenuAction::Explore,
             1 => MenuAction::NewRun,
-            2 => MenuAction::RestartLevel,
+            2 => MenuAction::Campaign,
             3 => MenuAction::OpenTutorial,
             4 => MenuAction::OpenSettings,
             _ => MenuAction::RestartCheckpoint,
@@ -245,7 +285,11 @@ pub fn build_ui_vertices(
 
             // Progress state uses real game level + checkpoint changes.
             push_rect(&mut verts, 0.355, 0.033, 0.079, 0.039, [0.12, 0.17, 0.22, 0.92]);
-            push_text(&mut verts, &format!("LEVEL {}/24", hud.level_number),
+            let label = if let Some(map) = &hud.valley {
+                map.draw(&mut verts, aspect);
+                "SHRINES".to_owned()
+            } else { format!("LEVEL {}/24", hud.level_number) };
+            push_text(&mut verts, &label,
                 0.359, 0.049, 0.012, aspect, Palette::PAPER);
             // In-world geography and live environmental clock; no separate menu needed.
             push_rect(&mut verts, 0.345, 0.083, 0.310, 0.040, [0.10, 0.16, 0.21, 0.79]);
@@ -254,8 +298,11 @@ pub fn build_ui_vertices(
             push_text(&mut verts, &format!("{}  {}  {}", hud.season_name, hud.weather_name, hud.clock_text),
                 0.36, 0.136, 0.012, aspect, Palette::ROOF_ORANGE);
             push_rect(&mut verts, 0.356, 0.157, 0.288, 0.025, [0.11, 0.16, 0.21, 0.79]);
-            push_text(&mut verts, &format!("ROOF {} / {}", hud.route_progress, hud.route_total),
-                0.438, 0.164, 0.012, aspect, Palette::PAPER);
+            let route = if hud.valley.is_some() {
+                if hud.objective_done == 9 { "ALL SHRINES LIT" } else { "FIND THE ORANGE MARKS" }.to_string()
+            } else { format!("ROOF {} / {}", hud.route_progress, hud.route_total) };
+            push_text(&mut verts, &route,
+                0.408, 0.164, 0.012, aspect, Palette::PAPER);
             if hud.checkpoint_flash > 0.01 {
                 push_rect(&mut verts, 0.37, 0.192, 0.26, 0.054,
                     [0.09, 0.28, 0.26, (hud.checkpoint_flash / 1.0).clamp(0.25, 0.98)]);
@@ -401,9 +448,9 @@ pub fn build_ui_vertices(
             push_text(&mut verts, "INKBOUND ROOFTOPS", 0.365, 0.23, 0.025, aspect, Palette::PAPER);
             push_text(&mut verts, "PAINT  /  PARKOUR  /  SLICE", 0.374, 0.30, 0.014, aspect, Palette::ROOF_ORANGE);
             let labels = if screen == ScreenState::Pause {
-                ["RESUME", "RESTART CHECKPOINT", "RESTART LEVEL", "HOW TO PLAY", "SETTINGS", "MAIN MENU"]
+                ["RESUME", "RESTART CHECKPOINT", if hud.valley.is_some() { "RETURN TO CENTER" } else { "RESTART LEVEL" }, "HOW TO PLAY", "SETTINGS", "MAIN MENU"]
             } else {
-                ["CONTINUE", "GENERATE NEW RUN", "RESTART LEVEL", "HOW TO PLAY", "SETTINGS", "RESTART CHECKPOINT"]
+                ["OPEN WORLD", "NEW CAMPAIGN", "CONTINUE CAMPAIGN", "HOW TO PLAY", "SETTINGS", "RESTART CHECKPOINT"]
             };
             for (i, label) in labels.iter().enumerate() {
                 let y = 0.326 + i as f32 * 0.095;
@@ -543,6 +590,8 @@ mod tests {
         assert_eq!(hit_test_menu(ScreenState::Pause, 0.50, 0.48), Some(MenuAction::RestartCheckpoint));
         assert_eq!(hit_test_menu(ScreenState::Pause, 0.50, 0.58), Some(MenuAction::RestartLevel));
         assert_eq!(hit_test_menu(ScreenState::Pause, 0.50, 0.68), Some(MenuAction::OpenTutorial));
+        assert_eq!(hit_test_menu(ScreenState::MainMenu, 0.50, 0.37), Some(MenuAction::Explore));
+        assert_eq!(hit_test_menu(ScreenState::MainMenu, 0.50, 0.56), Some(MenuAction::Campaign));
         assert_eq!(hit_test_menu(ScreenState::MainMenu, 0.50, 0.48), Some(MenuAction::NewRun));
         assert_eq!(hit_test_menu(ScreenState::MissionSummary { victory: true }, 0.50, 0.48), Some(MenuAction::NextLevel));
         assert_eq!(hit_test_menu(ScreenState::InGameHud, 0.50, 0.45), None);

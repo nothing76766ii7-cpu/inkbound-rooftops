@@ -2,6 +2,8 @@
 //! support graph, dynamic falling fragments, and cut persistence (PRD v3.0).
 
 pub mod campaign;
+mod valley;
+pub use valley::grove;
 pub use campaign::{atmosphere, level_theme, story_beat, CAMPAIGN_LEVELS};
 
 use engine_core::mesh_slicer::{CutPlane, SliceableMesh};
@@ -22,6 +24,7 @@ pub enum LodLevel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaterialKind {
+    Meadow,
     WhitePlasterWall,
     WarmPlasterWall,
     StoneTrim,
@@ -36,11 +39,12 @@ pub enum MaterialKind {
 impl MaterialKind {
     pub fn exterior_color(self) -> [f32; 4] {
         match self {
+            Self::Meadow => [0.32, 0.67, 0.19, 1.0],
             Self::WhitePlasterWall => Palette::PAPER,
             Self::WarmPlasterWall => [0.935, 0.918, 0.885, 1.0],
             Self::StoneTrim => Palette::STONE,
             Self::OrangeTiledRoof => Palette::ROOF_ORANGE,
-            Self::SlateRoofAccent => [0.62, 0.56, 0.54, 1.0],
+            Self::SlateRoofAccent => [0.12, 0.38, 0.53, 1.0],
             Self::InkWindowAccent => [0.19, 0.20, 0.23, 1.0],
             Self::ChimneyStone => [0.76, 0.74, 0.72, 1.0],
             Self::CheckpointShrine => Palette::PAINT_TEAL,
@@ -1210,8 +1214,15 @@ impl WorldStreamer {
 
     /// Replays persisted cut events on reload (PRD v3.0 Gate 9).
     pub fn replay_cut_history(&mut self, cuts: &[CutPlane]) {
+        let previous = self.active_cell;
         for &plane in cuts {
+            if self.level_number == 0 {
+                self.update_streaming(plane.origin);
+            }
             self.apply_world_cut(plane, true);
+        }
+        if self.level_number == 0 {
+            self.update_streaming(Vec3::new(previous.0 as f32, 0.0, previous.1 as f32) * CELL_SIZE_METERS);
         }
     }
 
@@ -1284,6 +1295,10 @@ impl WorldStreamer {
         let mut impact_dust = Vec::new();
         let mut impact_count = 0u32;
         for cell in self.cells.values_mut() {
+            if self.level_number == 0 && cell.lod == LodLevel::Unloaded {
+                total_mods += cell.modules.len();
+                continue;
+            }
             // Take a snapshot so fragments can hit still-standing roofs, not just floor_y.
             let stationary: Vec<(u64, Aabb)> = cell.modules.iter()
                 .filter(|m| !m.is_dynamic && m.layers.intersects(CollisionLayer::STRUCTURAL))
