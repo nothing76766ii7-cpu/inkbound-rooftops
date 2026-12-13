@@ -39,11 +39,21 @@ pub struct InkWraith {
     /// Visual split separation `[0.0, 1.5]` meters when defeated by Dimensional Slash.
     pub split_offset: f32,
     pub attack_cooldown: f32,
+    #[serde(default)]
+    pub danger_center: Vec3,
+    #[serde(default)]
+    pub danger_radius: f32,
+    #[serde(default)]
+    pub pattern: u32,
 }
 
 impl InkWraith {
     pub fn new(id: u64, cell_id: (i32, i32), spawn: Vec3, patrol_a: Vec3, patrol_b: Vec3) -> Self {
+        let hp = match id { 310001 => 420.0, 310002 => 510.0, 310003 => 600.0, _ => 120.0 };
         Self {
+            danger_center: spawn,
+            danger_radius: 0.0,
+            pattern: 0,
             id,
             cell_id,
             position: spawn,
@@ -51,8 +61,8 @@ impl InkWraith {
             patrol_a,
             patrol_b,
             patrol_to_b: true,
-            health: 120.0,
-            max_health: 120.0,
+            health: hp,
+            max_health: hp,
             state: WraithState::Patrol,
             state_timer: 0.0,
             paint_marked_timer: 0.0,
@@ -60,6 +70,17 @@ impl InkWraith {
             attack_cooldown: 0.0,
         }
     }
+
+    pub fn boss_name(&self) -> Option<&'static str> {
+        match self.id {
+            310001 => Some("FROST CHIMES"),
+            310002 => Some("JADE SENTINEL"),
+            310003 => Some("DUSK ADMIRAL"),
+            _ => None,
+        }
+    }
+
+    pub fn enraged(&self) -> bool { self.health <= self.max_health * 0.5 }
 
     pub fn is_marked(&self) -> bool {
         self.paint_marked_timer > 0.0
@@ -76,7 +97,11 @@ impl InkWraith {
             return;
         }
         self.health = (self.health - damage.max(0.0)).max(0.0);
-        self.position += Vec3::new(knockback.x, 0.0, knockback.z) * 0.08;
+        // Guardians hold their ground and finish committed attacks.
+        if self.boss_name().is_some() && self.health > 0.0 { return; }
+        if self.boss_name().is_none() {
+            self.position += Vec3::new(knockback.x, 0.0, knockback.z) * 0.08;
+        }
         if self.health <= 0.0 {
             self.state = WraithState::Defeated;
             self.state_timer = 0.0;
@@ -90,6 +115,8 @@ impl InkWraith {
     }
 
     pub fn reset(&mut self) {
+        self.pattern = 0;
+        self.danger_radius = 0.0;
         self.position = self.spawn_position;
         self.health = self.max_health;
         self.state = WraithState::Patrol;
@@ -100,17 +127,67 @@ impl InkWraith {
     }
 
     pub fn collider(&self) -> Collider {
+        let scale = if self.boss_name().is_some() { 1.75 } else { 1.0 };
         Collider {
             id: self.id,
             surface_id: self.id as u32,
             cell_id: self.cell_id,
             bounds: Aabb::from_center_half_extents(
-                self.position + Vec3::new(0.0, 1.0, 0.0),
-                Vec3::new(0.55, 1.0, 0.55),
+                self.position + Vec3::Y * scale,
+                Vec3::new(0.55, 1.0, 0.55) * scale,
             ),
             layers: CollisionLayer::SLASHABLE_ENEMY,
             active: self.state != WraithState::Defeated,
         }
+    }
+
+    fn guardian_tick(&mut self, player: Vec3, dt: f32) -> f32 {
+        let offset = player - self.spawn_position;
+        if offset.length() > 35.0 {
+            self.reset();
+            return 0.0;
+        }
+        let delta = player - self.position;
+        let fast = self.enraged();
+        self.state_timer -= dt;
+        match self.state {
+            WraithState::TelegraphAttack => {
+                if self.state_timer <= 0.0 {
+                    self.state = WraithState::Recover;
+                    self.state_timer = if fast { 0.85 } else { 1.45 };
+                    let d = player - self.danger_center;
+                    if d.y.abs() < 1.55 && d.x*d.x + d.z*d.z <= self.danger_radius.powi(2) {
+                        return if fast { 31.0 } else { 22.0 };
+                    }
+                }
+            }
+            WraithState::Recover if self.state_timer > 0.0 => {}
+            _ => {
+                self.state = WraithState::Chase;
+                let flat = Vec3::new(delta.x,0.0,delta.z);
+                if flat.length() > 2.6 {
+                    self.position += flat.normalize() * dt * if fast { 4.8 } else { 3.1 };
+                    let d = self.position - self.spawn_position;
+                    self.position = self.spawn_position + d.clamp_length_max(7.0);
+                }
+                if flat.length() <= 13.0 && delta.y.abs() < 3.0 {
+                    self.state = WraithState::TelegraphAttack;
+                    self.state_timer = if fast { 0.78 } else { 1.15 };
+                    // Lock the danger zone when the windup starts. It never tracks a dodge.
+                    let aimed = match self.id {
+                        310001 => self.pattern % 3 != 2,
+                        310002 => flat.length() > 5.0,
+                        _ => self.pattern % 2 == 0,
+                    };
+                    self.danger_center = if aimed {
+                        Vec3::new(player.x, self.spawn_position.y, player.z)
+                    } else { self.position };
+                    self.danger_radius = if aimed { 2.7 } else { 5.6 };
+                    self.pattern += 1;
+                }
+            }
+        }
+        0.0
     }
 
     /// Advances AI simulation; returns damage dealt to the player this tick (if any).
@@ -118,6 +195,9 @@ impl InkWraith {
         self.paint_marked_timer = (self.paint_marked_timer - dt).max(0.0);
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
 
+        if self.boss_name().is_some() && self.state != WraithState::Defeated {
+            return self.guardian_tick(player_pos, dt);
+        }
         let to_player = player_pos - self.position;
         let dist = to_player.length();
 
@@ -225,6 +305,21 @@ impl InkWraith {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guardian_locks_target_and_respects_dodge_and_defeat() {
+        let mut w = InkWraith::new(310001,(0,0),Vec3::ZERO,Vec3::ZERO,Vec3::ZERO);
+        w.tick(Vec3::X,0.02);
+        assert_eq!(w.state,WraithState::TelegraphAttack);
+        w.take_damage(220.0,Vec3::ZERO,false);
+        assert!(w.enraged());
+        assert_eq!(w.tick(Vec3::X*6.0,1.2),0.0);
+        w.tick(Vec3::X,2.0);
+        assert!(w.tick(Vec3::X,1.0)>0.0);
+        w.take_damage(300.0,Vec3::ZERO,true);
+        assert_eq!(w.tick(Vec3::ZERO,2.0),0.0);
+        assert!(!w.collider().active);
+    }
 
     #[test]
     fn wraith_transitions_chase_telegraph_attack_and_defeat() {

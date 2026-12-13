@@ -22,7 +22,7 @@ use winit::event::{ElementState, KeyEvent, MouseButton, Touch, TouchPhase, Windo
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use world_streaming::{atmosphere, level_theme, story_beat, WorldStreamer, CAMPAIGN_LEVELS};
+use world_streaming::{HUNTS, atmosphere, level_theme, story_beat, WorldStreamer, CAMPAIGN_LEVELS};
 
 /// Complete runtime game state cleanly decoupled from platform window lifecycle.
 pub struct GameApp {
@@ -52,6 +52,9 @@ pub struct GameApp {
     hook_reel_sfx_cd: f32,
     open_world: bool,
     discovered: Vec<String>,
+    hunts: [u8; 3],
+    dialogue: String,
+    dialogue_time: f32,
     save_manager: SaveManager,
     level_number: u32,
     world_seed: u64,
@@ -130,6 +133,9 @@ impl GameApp {
             hook_reel_sfx_cd: 0.0,
             open_world: false,
             discovered: Vec::new(),
+            hunts: [0; 3],
+            dialogue: String::new(),
+            dialogue_time: 0.0,
             save_manager,
             level_number,
             world_seed,
@@ -150,6 +156,7 @@ impl GameApp {
             self.day_phase = saved.as_ref().map_or(0.43, |s| s.day_phase);
             self.player = PlayerState::default();
             self.discovered.clear();
+            self.hunts = saved.as_ref().map_or([0; 3], |s| s.hunts);
             self.rebuild_level(false);
             if let Some(slot) = saved {
                 self.player = slot.player_state;
@@ -165,6 +172,7 @@ impl GameApp {
     fn autosave(&self) {
         let mut slot = SaveSlot::new(self.open_world as u8, self.world.active_district_name(), self.player.clone());
         if self.open_world {
+            slot.hunts = self.hunts;
             slot.collectibles = self.discovered.clone();
         }
         slot.settings = self.settings.clone();
@@ -204,6 +212,11 @@ impl GameApp {
         self.enemies = world.cells.values().flat_map(|cell| cell.enemy_spawns.iter()).map(|sp|
             InkWraith::new(sp.id, sp.cell_id, sp.position, sp.patrol_a, sp.patrol_b)
         ).collect();
+        self.dialogue_time = 0.0;
+        if self.open_world {
+            self.enemies.retain(|w| !HUNTS.iter().enumerate()
+                .any(|(i, h)| w.id == h.id && self.hunts[i] >= 2));
+        }
         self.paint = PaintSystem::default();
         self.paint.platform_anchors = anchors;
         self.paint.puzzles = puzzles;
@@ -291,6 +304,38 @@ impl GameApp {
         self.audio.play_sfx(cue, &self.settings);
     }
 
+    fn guide_nearby(&self) -> Option<usize> {
+        if !self.open_world || self.brush_hook.anchor.is_some() { return None; }
+        HUNTS.iter().position(|h| {
+            let d = h.guide_position() - self.player.position;
+            d.length() < 4.0 && (d.length() < 1.3 || d.normalize_or_zero().dot(self.player.forward_xz()) > 0.38)
+        })
+    }
+
+    fn speak(&mut self, i: usize) {
+        let h = &HUNTS[i];
+        self.dialogue = match self.hunts[i] {
+            0 => {
+                self.hunts[i] = 1;
+                format!("{} / {}", h.guide, h.request)
+            }
+            1 => format!("{} / DODGE THE RED CIRCLE", h.guide),
+            2 => {
+                self.hunts[i] = 3;
+                match i {
+                    0 => self.player.abilities.double_jump_unlocked = true,
+                    1 => self.player.abilities.dash_cooldown_scale = 0.68,
+                    _ => self.player.abilities.wall_run_stamina_scale = 1.65,
+                }
+                format!("{} / {} UNLOCKED", h.guide, h.reward)
+            }
+            _ => format!("{} / THE SKY IS CLEAR AGAIN", h.guide),
+        };
+        self.dialogue_time = 3.4;
+        self.audio.play_sfx(SfxEvent::GlyphActivated, &self.settings);
+        self.autosave();
+    }
+
     fn step_simulation(&mut self) {
         self.impact_phase += FIXED_DT;
         self.checkpoint_flash = (self.checkpoint_flash - FIXED_DT).max(0.0);
@@ -327,6 +372,7 @@ impl GameApp {
         }
 
         self.flow.tick(FIXED_DT);
+        self.dialogue_time = (self.dialogue_time - FIXED_DT).max(0.0);
 
         // 1. World streaming, dynamic cut-fragment physics, and unified collider set
         self.world.update_streaming(self.player.position);
@@ -344,7 +390,10 @@ impl GameApp {
 
         // V4: Interact paints a temporary wall anchor and launches a physics-driven brush hook.
         // Press again to detach. Hook does not replace ordinary paint strokes.
-        if frame_input.interact_pressed {
+        let guide = self.guide_nearby();
+        if let Some(i) = guide.filter(|_| frame_input.interact_pressed) {
+            self.speak(i);
+        } else if frame_input.interact_pressed {
             let eye = self.player.eye_position(1.0, 0.0, true);
             let look = self.player.look_direction();
             match self.brush_hook.activate(eye, look, &colliders, &mut self.player) {
@@ -524,7 +573,17 @@ impl GameApp {
         }
 
         // Execute REAL 3D architectural mesh slicing when a CutPlane commits!
-        if let Some(plane) = combat_out.committed_world_cut {
+        let local_cut = combat_out.swing_started.and_then(|kind| {
+            if !self.open_world || kind == AttackKind::Dimensional { return None; }
+            let (angle, width) = match kind {
+                AttackKind::Heavy => (1.28, 1.65),
+                AttackKind::LightB => (-0.32, 1.05),
+                AttackKind::LightC => (0.0, 1.15),
+                _ => (0.32, 1.05),
+            };
+            Some(CombatState::build_cut_plane(eye, look, angle, self.slash_cfg.melee_reach - 0.5, width))
+        });
+        if let Some(plane) = combat_out.committed_world_cut.or(local_cut) {
             let cut_count = self.world.apply_world_cut(plane, true);
             if cut_count > 0 {
                 self.audio.play_sfx(SfxEvent::SlashImpact, &self.settings);
@@ -543,6 +602,15 @@ impl GameApp {
             if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == hit.collider_id) {
                 let live = enemy.state != WraithState::Defeated;
                 enemy.take_damage(hit.damage, hit.knockback, hit.triggers_split_vfx);
+                if live && enemy.state == WraithState::Defeated && self.open_world {
+                    if let Some(i) = HUNTS.iter().position(|h| h.id == hit.collider_id) {
+                        self.hunts[i] = 2;
+                        self.dialogue = format!("VICTORY / RETURN TO {}", HUNTS[i].guide);
+                        self.dialogue_time = 3.4;
+                        self.audio.play_sfx(SfxEvent::FlowSurge, &self.settings);
+                        self.autosave();
+                    }
+                }
                 if live && hit.damage > 0.0 {
                     self.record_trick(Trick::Strike);
                 }
@@ -588,14 +656,38 @@ impl GameApp {
             valley: self.open_world.then(|| {
                 let p = self.player.position;
                 let forward = self.player.forward_xz();
-                let mut mask = 0u16;
+                let mut mask = 0u32;
                 for id in &self.discovered {
-                    if let Some(i) = id.strip_prefix("wind_").and_then(|n| n.parse::<u32>().ok()).filter(|i| *i < 9) {
+                    if let Some(i) = id.strip_prefix("wind_").and_then(|n| n.parse::<u32>().ok()).filter(|i| *i < 25) {
                         mask |= 1 << i;
                     }
                 }
+                let normalize = |p: glam::Vec3| (Vec2::new(p.x,p.z) - Vec2::splat(24.0)) / 360.0;
+                let guide = self.guide_nearby();
+                let boss = self.enemies.iter().filter(|w| w.state != WraithState::Defeated &&
+                    w.position.distance(p) < 23.0).find_map(|w| w.boss_name().map(|name|
+                        (name, w.health / w.max_health, w.state == WraithState::TelegraphAttack)));
+                let mut marker = None;
+                let mut message = "ALL GUARDIANS AT REST".to_string();
+                if let Some((i,h)) = HUNTS.iter().enumerate().filter(|(i,_)| self.hunts[*i] < 3)
+                    .min_by_key(|(i,h)| (2u8.saturating_sub(self.hunts[*i]), h.guide_position().distance(p) as u32)) {
+                    let hunting = self.hunts[i] == 1;
+                    let target = if hunting {
+                        glam::Vec3::new(24.0 + h.arena.0 as f32 * 48.0,6.0,24.0 + h.arena.1 as f32 * 48.0)
+                    } else { h.guide_position() };
+                    marker = Some(normalize(target));
+                    let goal = if hunting { h.request } else { h.guide };
+                    message = format!("{} / {} M", goal, target.distance(p).round() as u32);
+                }
+                if self.dialogue_time > 0.0 {
+                    message = self.dialogue.clone();
+                } else if let Some(i) = guide {
+                    message = format!("TALK / {} / {}", HUNTS[i].guide, HUNTS[i].reward);
+                }
                 ui::ValleyMap {
-                    position: (Vec2::new(p.x, p.z) - Vec2::splat(24.0)) / 216.0,
+                    boss, marker, message, talking: guide.is_some(),
+                    shrines: self.world.route_roofs.iter().copied().map(normalize).collect(),
+                    position: normalize(p),
                     direction: Vec2::new(forward.x, forward.z),
                     discovered: mask,
                 }
@@ -625,7 +717,7 @@ impl GameApp {
                 / self.slash_cfg.dimensional_cooldown.max(0.01))
             .clamp(0.0, 1.0),
             objective_done: if self.open_world { self.discovered.len() as u32 } else { defeated + solved + cuts },
-            objective_total: if self.open_world { 9 } else { total.max(defeated + solved + cuts) },
+            objective_total: if self.open_world { self.world.route_roofs.len() as u32 } else { total.max(defeated + solved + cuts) },
             paint_mode_active: self.input.paint_mode_active,
             active_paint_mode: self.paint.active_mode,
             joystick: self.input.joystick_visual(&self.settings),
@@ -923,6 +1015,26 @@ mod level_progression_tests {
     use super::*;
     use engine_core::mesh_slicer::CutPlane;
     use glam::Vec3;
+
+    #[test]
+    fn accepted_and_claimed_hunts_survive_reload() {
+        let dir = std::env::temp_dir().join("inkbound_hunt_save");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = GameApp::new(dir.clone());
+        app.enter_map(true);
+        assert_eq!(app.guide_nearby(), Some(0));
+        app.speak(0);
+        assert_eq!(app.hunts[0],1);
+        app.hunts[0] = 2;
+        app.speak(0);
+        app.speak(1);
+        app.enter_map(false);
+        app.enter_map(true);
+        assert_eq!(app.hunts,[3,1,0]);
+        assert!(app.player.abilities.double_jump_unlocked);
+        assert!(!app.enemies.iter().any(|w| w.id == HUNTS[0].id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn valley_discovery_survives_switching_and_does_not_end_the_level() {

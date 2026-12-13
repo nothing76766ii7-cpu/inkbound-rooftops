@@ -189,7 +189,11 @@ impl CombatState {
             return false;
         }
 
-        self.world_cut_angle = cut_angle;
+        if kind == AttackKind::Dimensional && matches!(self.state,
+            AttackState::Idle | AttackState::Charged | AttackState::Recovery) {
+            self.rift_plane_angle = cut_angle;
+            self.world_cut_angle = cut_angle;
+        }
 
         let resolved = match kind {
             AttackKind::LightA => match self.combo_step % 3 {
@@ -243,7 +247,7 @@ impl CombatState {
     /// Computes world-space `CutPlane` from camera origin, look direction, and chosen cut angle.
     pub fn build_cut_plane(eye: Vec3, look_dir: Vec3, angle: f32, range: f32, half_width: f32) -> CutPlane {
         let fwd = look_dir.normalize_or_zero();
-        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let right = if fwd.y.abs() > 0.99999 { Vec3::X } else { fwd.cross(Vec3::Y).normalize_or_zero() };
         let up = right.cross(fwd).normalize_or_zero();
         // Plane normal perpendicular to both `fwd` and the tilted slash line
         let normal = (up * angle.cos() - right * angle.sin()).normalize_or_zero();
@@ -298,7 +302,7 @@ impl CombatState {
         self.world_cut_preview_active = world_cut_previewing && !paused;
         if world_cut_previewing {
             self.world_cut_angle = world_cut_angle;
-            self.rift_plane_angle = world_cut_angle;
+
         }
         self.charge_ratio = if charging && !paused {
             (charge_secs / 0.35).clamp(0.0, 1.0)
@@ -353,25 +357,16 @@ impl CombatState {
 
                     if kind == AttackKind::Dimensional {
                         let fwd = look_dir.normalize_or_zero();
-                        let right = fwd.cross(Vec3::Y).normalize_or_zero();
                         self.dimensional_rift_intensity = 1.0;
-                        let mut plane = Self::build_cut_plane(
-                            eye, look_dir, self.world_cut_angle,
+                        let plane = Self::build_cut_plane(
+                            eye, look_dir, self.rift_plane_angle,
                             cfg.dimensional_range, cfg.dimensional_width,
                         );
-                        // The old plane passed through camera height; short walls
-                        // and roofs often lay entirely on one side, so nothing cut.
-                        // Aim at sliceable geometry and cut through its volume.
-                        if let Some(hit) = raycast_world(colliders, eye, fwd,
-                            cfg.dimensional_range, CollisionLayer::SLICEABLE_WORLD) {
-                            if let Some(target) = colliders.iter().find(|c| c.id == hit.collider_id) {
-                                plane.origin = target.bounds.center();
-                            }
-                        }
+                        let right = plane.forward.cross(plane.normal).normalize_or_zero();
                         out.committed_world_cut = Some(plane);
                         self.active_rifts.push(DimensionalRiftWave {
-                            origin: eye + fwd * 0.8,
-                            position: eye + fwd * 0.8,
+                            origin: plane.origin,
+                            position: plane.origin,
                             direction: fwd,
                             right,
                             traveled: 0.0,
@@ -567,16 +562,13 @@ impl CombatState {
 
         for wave in &mut self.active_rifts {
             let prev_pos = wave.position;
-            let next_pos = prev_pos + wave.direction * step_dist;
+            let advance = step_dist.min((wave.max_range - wave.traveled).max(0.0));
+            let next_pos = prev_pos + wave.direction * advance;
             wave.position = next_pos;
-            wave.traveled += step_dist;
+            wave.traveled += advance;
 
-            let half = Vec3::new(
-                wave.width * 0.5 + step_dist * 0.5,
-                1.4,
-                wave.width * 0.5 + step_dist * 0.5,
-            );
-            let swept_box = Aabb::from_center_half_extents(prev_pos.lerp(next_pos, 0.5), half);
+            let sweep = CutPlane::new(prev_pos, wave.right.cross(wave.direction),
+                wave.direction, advance, wave.width);
 
             for col in colliders {
                 if !col.active || !col.layers.intersects(CollisionLayer::SLASHABLE_ENEMY) {
@@ -585,7 +577,7 @@ impl CombatState {
                 if wave.hit_ids.contains(&col.id) {
                     continue;
                 }
-                if swept_box.intersects_aabb(&col.bounds) {
+                if sweep.intersects_aabb(&col.bounds) {
                     wave.hit_ids.push(col.id);
                     let is_marked = marked_enemy_ids.contains(&col.id);
                     let dmg = if is_marked {

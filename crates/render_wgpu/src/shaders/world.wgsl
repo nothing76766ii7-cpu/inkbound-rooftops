@@ -126,6 +126,16 @@ fn valley_sky(ray: vec3<f32>) -> vec3<f32> {
     let haze = mix(camera.env_fog.rgb, vec3<f32>(1.0,0.46,0.25), amber * 0.62);
     let zenith = mix(vec3<f32>(0.016,0.018,0.092), vec3<f32>(0.043,0.37,0.90), day);
     var sky = mix(haze, zenith, smoothstep(-0.09,0.75,ray.y));
+    // Fixed stars on a spherical grid and a cutout pearl moon.
+    let night = 1.0 - smoothstep(0.17,0.48,day);
+    let grid = ray*108.0;
+    let star_id = fract(sin(dot(floor(grid),vec3<f32>(17.3,39.8,12.5)))*18791.6);
+    let star = (1.0-smoothstep(0.05,0.18,length(fract(grid)-vec3<f32>(0.5))))*step(0.88,star_id);
+    let luna = normalize(vec3<f32>(-0.38,0.61,-0.71));
+    let disc = smoothstep(0.9966,0.9971,dot(ray,luna));
+    let shade_disc = smoothstep(0.9965,0.9972,dot(ray,normalize(luna+vec3<f32>(0.045,0.023,0.0))));
+    sky += vec3<f32>(0.74,0.92,1.0)*night*(star + disc*(1.0-shade_disc)
+        + 0.18*pow(max(0.0,dot(ray,luna)),88.0));
     let wind = camera.env_tint.w * 0.032;
     let uv = ray.xz / max(0.14, ray.y + 0.08) + vec2<f32>(wind,0.0);
     let billow = sin(uv.x*2.1 + sin(uv.y*3.3)) + cos(uv.y*2.8)
@@ -232,6 +242,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Day-night illumination: at midnight cool moonlight replaces harsh diffuse.
     let day = camera.env_sky.w;
     rgb = rgb * (0.24 + 0.76 * day) + vec3<f32>(0.025, 0.045, 0.095) * (1.0-day);
+    if (in.material == 3.0 && abs(n.y) < 0.4) {
+        let pane = fract(vec2<f32>(in.world_pos.x+in.world_pos.z,in.world_pos.y)*vec2<f32>(2.2,1.45));
+        let frame = smoothstep(0.05,0.11,min(pane.x,pane.y));
+        rgb += vec3<f32>(1.0,0.47,0.13)*frame*(1.0-day)*0.87;
+    }
     let fog_color = camera.env_fog.rgb;
     let dist = length(in.world_pos - camera.camera_pos.xyz);
     let fog_factor = clamp((dist - camera.env_fog.w) / max(camera.env_sun.w, 1.0), 0.0, 0.92);

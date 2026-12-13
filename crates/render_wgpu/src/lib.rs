@@ -12,6 +12,7 @@
 
 mod skinned;
 mod landscape;
+mod cast;
 
 use ai::{InkWraith, WraithState};
 use bytemuck::{Pod, Zeroable};
@@ -93,6 +94,7 @@ const SHADOW_SIZE: u32 = 1024;
 /// Atlas quadrant assignment for original hand-painted source PNGs.
 fn material_index(material: MaterialKind) -> f32 {
     match material {
+        MaterialKind::Foliage => -1.0,
         MaterialKind::Meadow => -3.0,
         MaterialKind::WhitePlasterWall | MaterialKind::WarmPlasterWall => 0.0,
         MaterialKind::StoneTrim | MaterialKind::ChimneyStone | MaterialKind::CheckpointShrine => 1.0,
@@ -618,12 +620,9 @@ impl SketchRenderer {
             if cell.lod == LodLevel::Unloaded {
                 continue;
             }
-            if world.level_number == 0 {
-                landscape::orchard(&mut world_verts, cell);
-            }
             for m in &cell.modules {
                 if world.level_number == 0 && cell.lod == LodLevel::Lod1Silhouette
-                    && m.layers == engine_core::CollisionLayer::NONE
+                    && !m.layers.is_solid() && m.material != MaterialKind::Foliage
                     && m.material != MaterialKind::CheckpointShrine {
                     continue;
                 }
@@ -669,31 +668,9 @@ impl SketchRenderer {
             );
         }
 
-        // 3. Render Ink Wraiths (with dimensional-slash split halves when defeated)
-        for wraith in enemies {
-            let color = if wraith.is_marked() {
-                Palette::ROOF_ORANGE
-            } else if wraith.state == WraithState::Stagger {
-                Palette::HEALTH_RED
-            } else {
-                Palette::INK
-            };
-            if wraith.state == WraithState::Defeated && wraith.split_offset > 0.0 {
-                let off = Vec3::new(wraith.split_offset, 0.0, 0.0);
-                let left = Aabb::from_center_half_extents(
-                    wraith.position + Vec3::new(0.0, 0.55, 0.0) - off,
-                    Vec3::new(0.45, 0.50, 0.45),
-                );
-                let right = Aabb::from_center_half_extents(
-                    wraith.position + Vec3::new(0.0, 1.45, 0.0) + off,
-                    Vec3::new(0.45, 0.50, 0.45),
-                );
-                push_box(&mut world_verts, left, color);
-                push_box(&mut world_verts, right, color);
-            } else if wraith.state != WraithState::Defeated {
-                push_box(&mut world_verts, wraith.collider().bounds, color);
-            }
-        }
+        cast::draw(&mut world_verts, camera_pos,
+            if settings.reduced_motion { 0.0 } else { self.animation_time },
+            world.level_number == 0, enemies);
 
         // Shadow draw excludes first-person weapon geometry, which would otherwise
         // cast enormous flickering shadows across the camera.
@@ -711,6 +688,7 @@ impl SketchRenderer {
         // Inward-facing scenery is excluded from both shadow and outline passes.
         landscape::sky(&mut world_verts, camera_pos);
         let mut vfx_verts: Vec<WorldVertex> = Vec::with_capacity(1024);
+        cast::warnings(&mut vfx_verts, enemies);
         push_combat_and_cut_vfx(&mut vfx_verts, camera_pos, look_dir, combat, world);
         push_weather_particles(&mut vfx_verts, camera_pos, self.animation_time, atmosphere.weather);
         // Braided animated ink-web with visible tension and a glowing contact splat.
@@ -1157,19 +1135,18 @@ fn push_combat_and_cut_vfx(
 ) {
     // 1. Live World-Cut Aiming-Plane Preview Ribbon (PRD v3.0 P0.1)
     if combat.world_cut_preview_active {
-        let fwd = look_dir.normalize_or_zero();
-        let right = fwd.cross(Vec3::Y).normalize_or_zero();
-        let up = right.cross(fwd).normalize_or_zero();
-        let a = combat.world_cut_angle;
-        let line_dir = (right * a.cos() + up * a.sin()).normalize_or_zero();
-        let perp = (up * a.cos() - right * a.sin()).normalize_or_zero();
-
-        let near_c = camera_pos + fwd * 1.4;
-        let far_c = camera_pos + fwd * 18.0;
+        let cfg = gameplay_combat::SlashConfig::default();
+        let plane = CombatState::build_cut_plane(camera_pos, look_dir, combat.world_cut_angle,
+            cfg.dimensional_range, cfg.dimensional_width);
+        let fwd = plane.forward;
+        let perp = plane.normal;
+        let line_dir = fwd.cross(perp).normalize_or_zero();
+        let near_c = plane.origin + fwd * 0.9;
+        let far_c = plane.origin + fwd * plane.range;
         let p0 = near_c - line_dir * 0.85;
         let p1 = near_c + line_dir * 0.85;
-        let p2 = far_c + line_dir * 6.0;
-        let p3 = far_c - line_dir * 6.0;
+        let p2 = far_c + line_dir * plane.half_width;
+        let p3 = far_c - line_dir * plane.half_width;
         push_quad(out, p0, p1, p2, p3, perp, [Palette::ROOF_ORANGE[0], Palette::ROOF_ORANGE[1], Palette::ROOF_ORANGE[2], 0.34]);
         // Razor-thin central luminous guide line
         let q0 = near_c - line_dir * 0.85 + perp * 0.015;
@@ -1194,14 +1171,20 @@ fn push_combat_and_cut_vfx(
 
     // 3. Traveling 3D Dimensional Slash crescent waves
     for wave in &combat.active_rifts {
-        let half_w = wave.width * 0.5;
-        let p0 = wave.position - wave.right * half_w - wave.direction * 0.35;
-        let p1 = wave.position + wave.right * half_w - wave.direction * 0.35;
-        let p2 = wave.position + wave.right * (half_w * 0.72) + wave.direction * 0.55;
-        let p3 = wave.position - wave.right * (half_w * 0.72) + wave.direction * 0.55;
-        push_quad(out, p0, p1, p2, p3, Vec3::Y, [Palette::INK[0], Palette::INK[1], Palette::INK[2], 0.92]);
-        let lift = Vec3::Y * 0.14;
-        push_quad(out, p0 + lift, p1 + lift, p2 + lift, p3 + lift, Vec3::Y, [Palette::ROOF_ORANGE[0], Palette::ROOF_ORANGE[1], Palette::ROOF_ORANGE[2], 0.95]);
+        // The luminous core spans the same tilted segment as collision.
+        let n = wave.right.cross(wave.direction).normalize_or_zero();
+        let edge = |u:f32| wave.position + wave.right * (wave.width*u)
+            - wave.direction * (0.70*u*u);
+        for i in 0..24 {
+            let u = i as f32 / 12.0 - 1.0;
+            let a = edge(u);
+            let b = edge(u+1.0/12.0);
+            let thickness = n*(0.015 + 0.075*(1.0-u*u));
+            push_quad(out,a-thickness,b-thickness,b+thickness,a+thickness,-wave.direction,[0.88,1.0,1.0,1.0]);
+            let tail = -wave.direction*0.85 + n*0.19;
+            push_quad(out,a+thickness,b+thickness,b+tail,a+tail,n,[0.09,0.77,1.0,0.64]);
+            push_quad(out,a-thickness,b-thickness,b-tail*0.4,a-tail*0.4,-n,[0.66,0.29,1.0,0.52]);
+        }
     }
 
     // 4. Cut-seam dust puffs

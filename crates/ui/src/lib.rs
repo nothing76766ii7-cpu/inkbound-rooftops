@@ -65,7 +65,12 @@ pub enum MenuAction {
 pub struct ValleyMap {
     pub position: glam::Vec2,
     pub direction: glam::Vec2,
-    pub discovered: u16,
+    pub discovered: u32,
+    pub shrines: Vec<glam::Vec2>,
+    pub message: String,
+    pub marker: Option<glam::Vec2>,
+    pub talking: bool,
+    pub boss: Option<(&'static str, f32, bool)>,
 }
 
 impl ValleyMap {
@@ -75,8 +80,8 @@ impl ValleyMap {
         let scale = Vec2::new(0.092 / aspect, 0.092);
         let origin = center - scale;
         push_rect(verts, origin.x, origin.y, scale.x * 2.0, scale.y * 2.0, [0.035, 0.10, 0.14, 0.86]);
-        for k in -4..=4 {
-            let t = k as f32 / 4.5;
+        for k in -7..=7 {
+            let t = k as f32 / 7.5;
             for axis in [Vec2::X, Vec2::Y] {
                 let p = center + axis * scale * t;
                 let d = (Vec2::ONE - axis) * scale * 0.89;
@@ -84,10 +89,25 @@ impl ValleyMap {
                     [0.54, 0.83, 0.76, 0.42]);
             }
         }
-        for i in 0..9 {
-            let p = center + scale * Vec2::new((i%3) as f32 - 1.0, (i/3) as f32 - 1.0) * (2.0/3.0);
+        for (i, point) in self.shrines.iter().enumerate() {
+            let p = center + scale * *point;
             let color = if self.discovered & (1 << i) != 0 { Palette::PAINT_TEAL } else { Palette::ROOF_ORANGE };
-            push_circle(verts, p.x, p.y, 0.008, aspect, 10, color);
+            push_circle(verts, p.x, p.y, 0.005, aspect, 10, color);
+        }
+        if let Some(marker) = self.marker {
+            let p = center + scale * marker;
+            push_ring(verts, p.x, p.y, 0.014, 0.009, aspect, 20, [1.0,0.87,0.25,1.0]);
+        }
+        push_rect(verts,0.036,0.186,0.29,0.047,[0.045,0.046,0.13,0.92]);
+        push_rect(verts,0.036,0.186,0.003,0.047,[1.0,0.78,0.23,1.0]);
+        push_text(verts,&self.message,0.046,0.20,0.013,aspect,Palette::PAPER);
+        if let Some((name, hp, warning)) = self.boss {
+            push_rect(verts,0.345,0.258,0.31,0.052,Palette::INK);
+            let phase = if hp <= 0.5 { "II" } else { "I" };
+            let action = if warning { " / DODGE" } else { "" };
+            push_text(verts,&format!("{name} {phase}{action}"),0.354,0.27,0.014,aspect,Palette::PAPER);
+            push_rect(verts,0.35,0.295,0.30*hp.clamp(0.0,1.0),0.009,
+                if warning { Palette::ROOF_ORANGE } else { Palette::HEALTH_RED });
         }
         let p = center + scale * self.position.clamp(-Vec2::ONE, Vec2::ONE);
         let d = self.direction * scale;
@@ -299,7 +319,7 @@ pub fn build_ui_vertices(
                 0.36, 0.136, 0.012, aspect, Palette::ROOF_ORANGE);
             push_rect(&mut verts, 0.356, 0.157, 0.288, 0.025, [0.11, 0.16, 0.21, 0.79]);
             let route = if hud.valley.is_some() {
-                if hud.objective_done == 9 { "ALL SHRINES LIT" } else { "FIND THE ORANGE MARKS" }.to_string()
+                if hud.objective_done == hud.objective_total { "ALL SHRINES LIT" } else { "FIND THE ORANGE MARKS" }.to_string()
             } else { format!("ROOF {} / {}", hud.route_progress, hud.route_total) };
             push_text(&mut verts, &route,
                 0.408, 0.164, 0.012, aspect, Palette::PAPER);
@@ -427,7 +447,7 @@ pub fn build_ui_vertices(
                     Palette::INK,
                 );
                 if reg.button == TouchButton::Interact {
-                    push_text(&mut verts, "HOOK", reg.center.x - 0.017, reg.center.y + 0.055, 0.011, aspect, Palette::INK);
+                    push_text(&mut verts, if hud.valley.as_ref().is_some_and(|v| v.talking) { "TALK" } else { "HOOK" }, reg.center.x - 0.017, reg.center.y + 0.055, 0.011, aspect, Palette::INK);
                 }
             }
         }
@@ -531,7 +551,7 @@ pub fn build_ui_vertices(
             let pages = [
                 ("01 / MOVE AND PARKOUR", ["LEFT STICK: MOVE", "RIGHT SWIPE: LOOK", "JUMP: LEAP / WALL JUMP", "DASH AND SLIDE: KEEP MOMENTUM"]),
                 ("02 / BRUSH WEB", ["AIM AT WALLS OR HIGH ROOFS", "TEAL RETICLE: VALID ANCHOR", "MOVE: STEER  SPRINT: REEL IN", "JUMP: LAUNCH  HOOK: DETACH"]),
-                ("03 / COMBAT VS WORLD CUT", ["SWORD: ENEMIES ONLY", "HEAVY: MORE ENEMY DAMAGE", "RIFT BUTTON: CUT BUILDINGS", "SWORD NEVER BREAKS ROOFS"]),
+                ("03 / COMBAT VS WORLD CUT", ["VALLEY / SLASH NEARBY PROPS", "HEAVY / STEEP CUT", "HOLD RIFT AND DRAG TO AIM", "RIFT / LONG RANGE CUT"]),
                 ("04 / PAINT AND SURVIVE", ["BRUSH: PAINT TARGET SURFACES", "SWITCH MODE: CHANGE PAINT TYPE", "HEALTH / STAMINA / INK: TOP LEFT", "PAUSE: OPEN MENU ANY TIME"]),
                 ("05 / CAMPAIGN AND SAVES", ["24 LEVELS IN SIX REGIONS", "SEASONS AND DAY NIGHT CHANGE", "TEAL PADS: SAVE CHECKPOINT", "RESTART LEVEL: REBUILD ALL ROOFS"]),
                 ("06 / FLOW", ["3 DIFFERENT MOVES / 3S PER LINK", "DASH / HOOK / WALL JUMP", "SLIDE LAND / GLYPH / HIT WRAITH", "SURGE: SPEED / DASH / INK"]),
