@@ -11,6 +11,7 @@
 //! 6. Crisp 2D vector HUD (circular parchment buttons, pictograms, live joystick, numeric counters)
 
 mod skinned;
+mod landscape;
 
 use ai::{InkWraith, WraithState};
 use bytemuck::{Pod, Zeroable};
@@ -92,6 +93,7 @@ const SHADOW_SIZE: u32 = 1024;
 /// Atlas quadrant assignment for original hand-painted source PNGs.
 fn material_index(material: MaterialKind) -> f32 {
     match material {
+        MaterialKind::Meadow => -3.0,
         MaterialKind::WhitePlasterWall | MaterialKind::WarmPlasterWall => 0.0,
         MaterialKind::StoneTrim | MaterialKind::ChimneyStone | MaterialKind::CheckpointShrine => 1.0,
         MaterialKind::OrangeTiledRoof | MaterialKind::SlateRoofAccent | MaterialKind::SlashableProp => 2.0,
@@ -599,7 +601,8 @@ impl SketchRenderer {
             env_sky: [atmosphere.sky[0], atmosphere.sky[1], atmosphere.sky[2], atmosphere.daylight],
             env_fog: [atmosphere.fog[0], atmosphere.fog[1], atmosphere.fog[2], atmosphere.fog_near],
             env_sun: [atmosphere.sun_direction.x, atmosphere.sun_direction.y, atmosphere.sun_direction.z, atmosphere.fog_range],
-            env_tint: [atmosphere.tint[0], atmosphere.tint[1], atmosphere.tint[2], 1.0],
+            env_tint: [atmosphere.tint[0], atmosphere.tint[1], atmosphere.tint[2],
+                if settings.reduced_motion { 0.0 } else { self.animation_time }],
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[uniform]));
         let sun = atmosphere.sun_direction;
@@ -614,6 +617,9 @@ impl SketchRenderer {
         for cell in world.cells.values() {
             if cell.lod == LodLevel::Unloaded {
                 continue;
+            }
+            if world.level_number == 0 {
+                landscape::orchard(&mut world_verts, cell);
             }
             for m in &cell.modules {
                 let pivot = m.bounds.center();
@@ -696,6 +702,9 @@ impl SketchRenderer {
         );
 
         // 5. Build translucent 3D VFX batch (aiming-plane preview, slash trails, rifts, dust, sparks)
+        let outline_count = world_verts.len();
+        // Inward-facing scenery is excluded from both shadow and outline passes.
+        landscape::sky(&mut world_verts, camera_pos);
         let mut vfx_verts: Vec<WorldVertex> = Vec::with_capacity(1024);
         push_combat_and_cut_vfx(&mut vfx_verts, camera_pos, look_dir, combat, world);
         push_weather_particles(&mut vfx_verts, camera_pos, self.animation_time, atmosphere.weather);
@@ -842,7 +851,7 @@ impl SketchRenderer {
 
                 if settings.outline_enabled {
                     rpass.set_pipeline(&self.outline_pipeline);
-                    rpass.draw(0..world_verts.len() as u32, 0..1);
+                    rpass.draw(0..outline_count as u32, 0..1);
                 }
             }
 

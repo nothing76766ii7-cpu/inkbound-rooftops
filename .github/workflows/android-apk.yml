@@ -24,7 +24,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit and integration tests
-        run: cargo test --workspace --exclude app_android --exclude render_wgpu
+        run: cargo test --workspace
 
       - name: Check full workspace compilation
         run: cargo check --workspace

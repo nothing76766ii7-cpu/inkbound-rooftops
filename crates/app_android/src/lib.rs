@@ -50,6 +50,8 @@ pub struct GameApp {
     audio: AudioEngine,
     audio_output: AudioOutput,
     hook_reel_sfx_cd: f32,
+    open_world: bool,
+    discovered: Vec<String>,
     save_manager: SaveManager,
     level_number: u32,
     world_seed: u64,
@@ -126,6 +128,8 @@ impl GameApp {
             audio_output: AudioOutput::new(),
             flow: Flow::default(),
             hook_reel_sfx_cd: 0.0,
+            open_world: false,
+            discovered: Vec::new(),
             save_manager,
             level_number,
             world_seed,
@@ -136,8 +140,33 @@ impl GameApp {
         }
     }
 
+    fn enter_map(&mut self, open: bool) {
+        if self.open_world != open {
+            self.autosave();
+            self.open_world = open;
+            let saved = self.save_manager.load(open as u8).ok();
+            self.level_number = saved.as_ref().map_or(1, |s| s.level_number.clamp(1, CAMPAIGN_LEVELS));
+            self.world_seed = saved.as_ref().map_or(0xA11C_E50D_1234_BEEF, |s| s.world_seed);
+            self.day_phase = saved.as_ref().map_or(0.43, |s| s.day_phase);
+            self.player = PlayerState::default();
+            self.discovered.clear();
+            self.rebuild_level(false);
+            if let Some(slot) = saved {
+                self.player = slot.player_state;
+                self.discovered = slot.collectibles;
+                self.world.replay_cut_history(&slot.world_cuts);
+                self.world.update_streaming(self.player.position);
+                self.checkpoint_cut_count = slot.checkpoint_cut_count;
+            }
+        }
+        self.screen = ScreenState::InGameHud;
+    }
+
     fn autosave(&self) {
-        let mut slot = SaveSlot::new(0, self.world.active_district_name(), self.player.clone());
+        let mut slot = SaveSlot::new(self.open_world as u8, self.world.active_district_name(), self.player.clone());
+        if self.open_world {
+            slot.collectibles = self.discovered.clone();
+        }
         slot.settings = self.settings.clone();
         slot.level_number = self.level_number;
         slot.world_seed = self.world_seed;
@@ -166,7 +195,11 @@ impl GameApp {
             self.world.cut_history.iter()
                 .take(self.checkpoint_cut_count).copied().collect::<Vec<_>>()
         } else { Vec::new() };
-        let (mut world, anchors, puzzles) = WorldStreamer::build_level(self.level_number, self.world_seed);
+        let (mut world, anchors, puzzles) = if self.open_world {
+            WorldStreamer::build_valley(self.world_seed)
+        } else {
+            WorldStreamer::build_level(self.level_number, self.world_seed)
+        };
         if !replay.is_empty() { world.replay_cut_history(&replay); }
         self.enemies = world.cells.values().flat_map(|cell| cell.enemy_spawns.iter()).map(|sp|
             InkWraith::new(sp.id, sp.cell_id, sp.position, sp.patrol_a, sp.patrol_b)
@@ -215,6 +248,11 @@ impl GameApp {
     }
 
     fn start_new_run(&mut self) {
+        if self.open_world {
+            self.autosave();
+            self.open_world = false;
+            self.discovered.clear();
+        }
         self.level_number = 1;
         self.world_seed = SystemTime::now().duration_since(UNIX_EPOCH)
             .map(|v| v.as_nanos() as u64).unwrap_or(0xA11C_E50D_1234_BEEF);
@@ -369,6 +407,11 @@ impl GameApp {
                     && self.player.checkpoint_id != cp.id
             }).cloned();
         if let Some(cp) = reached {
+            if self.open_world && !self.discovered.contains(&cp.id) {
+                self.discovered.push(cp.id.clone());
+                self.player.health = self.player.max_health;
+                self.player.pigment = self.player.max_pigment;
+            }
             self.player.checkpoint_id = cp.id;
             self.player.checkpoint_position = cp.position;
             self.checkpoint_cut_count = self.world.cut_history.len();
@@ -378,7 +421,7 @@ impl GameApp {
         }
         // The marked teal beacon signals the end of this level.
         let exit_delta = self.player.position - self.world.level_exit;
-        if Vec2::new(exit_delta.x, exit_delta.z).length() < 2.5 && exit_delta.y.abs() < 3.0 {
+        if !self.open_world && Vec2::new(exit_delta.x, exit_delta.z).length() < 2.5 && exit_delta.y.abs() < 3.0 {
             self.screen = ScreenState::MissionSummary { victory: true };
             self.brush_hook.detach();
             self.autosave();
@@ -542,7 +585,24 @@ impl GameApp {
         let hour = (self.day_phase * 24.0) as u32 % 24;
         let minute = ((self.day_phase * 1440.0) as u32) % 60;
         HudSnapshot {
-            region_name: theme.region.to_string(),
+            valley: self.open_world.then(|| {
+                let p = self.player.position;
+                let forward = self.player.forward_xz();
+                let mut mask = 0u16;
+                for id in &self.discovered {
+                    if let Some(i) = id.strip_prefix("wind_").and_then(|n| n.parse::<u32>().ok()).filter(|i| *i < 9) {
+                        mask |= 1 << i;
+                    }
+                }
+                ui::ValleyMap {
+                    position: (Vec2::new(p.x, p.z) - Vec2::splat(24.0)) / 216.0,
+                    direction: Vec2::new(forward.x, forward.z),
+                    discovered: mask,
+                }
+            }),
+            region_name: if self.open_world {
+                self.world.active_district_name().to_string()
+            } else { theme.region.to_string() },
             stage_name: theme.title.to_string(),
             route_progress,
             route_total: self.world.route_roofs.len(),
@@ -564,8 +624,8 @@ impl GameApp {
             dimensional_cooldown_ratio: (self.combat.dimensional_cooldown
                 / self.slash_cfg.dimensional_cooldown.max(0.01))
             .clamp(0.0, 1.0),
-            objective_done: defeated + solved + cuts,
-            objective_total: total.max(defeated + solved + cuts),
+            objective_done: if self.open_world { self.discovered.len() as u32 } else { defeated + solved + cuts },
+            objective_total: if self.open_world { 9 } else { total.max(defeated + solved + cuts) },
             paint_mode_active: self.input.paint_mode_active,
             active_paint_mode: self.paint.active_mode,
             joystick: self.input.joystick_visual(&self.settings),
@@ -645,9 +705,9 @@ impl ApplicationHandler for GameApp {
                             if self.screen != ScreenState::InGameHud {
                                 if let Some(action) = hit_test_menu(self.screen, norm.x, norm.y) {
                                     match action {
-                                        MenuAction::ResumeOrPlay => {
-                                            self.screen = ScreenState::InGameHud;
-                                        }
+                                        MenuAction::ResumeOrPlay => self.screen = ScreenState::InGameHud,
+                                        MenuAction::Explore => self.enter_map(true),
+                                        MenuAction::Campaign => self.enter_map(false),
                                         MenuAction::RestartCheckpoint => self.restart_checkpoint(),
                                         MenuAction::RestartLevel => self.restart_level(),
                                         MenuAction::NewRun => self.start_new_run(),
@@ -680,6 +740,7 @@ impl ApplicationHandler for GameApp {
                                             self.screen = self.tutorial_return;
                                         }
                                         MenuAction::MainMenu => {
+                                            self.autosave();
                                             self.screen = ScreenState::MainMenu;
                                         }
                                     }
@@ -861,6 +922,27 @@ mod level_progression_tests {
     use super::*;
     use engine_core::mesh_slicer::CutPlane;
     use glam::Vec3;
+
+    #[test]
+    fn valley_discovery_survives_switching_and_does_not_end_the_level() {
+        let path = std::env::temp_dir().join("inkbound_valley_switch");
+        let _ = std::fs::remove_dir_all(&path);
+        let mut app = GameApp::new(path.clone());
+        let campaign_position = app.player.position;
+        app.enter_map(true);
+        app.step_simulation();
+        assert_eq!(app.screen, ScreenState::InGameHud);
+        assert_eq!(app.discovered, ["wind_4"]);
+        app.player.position = app.world.route_roofs[0];
+        app.step_simulation();
+        assert_eq!(app.discovered.len(), 2);
+        app.enter_map(false);
+        assert_eq!(app.player.position, campaign_position);
+        app.enter_map(true);
+        assert_eq!(app.world.active_cell, (-3,-3));
+        assert_eq!(app.build_hud_snapshot().valley.unwrap().discovered, 17);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     #[test]
     fn restarting_checkpoint_rebuilds_world_and_preserves_checkpoint_location() {

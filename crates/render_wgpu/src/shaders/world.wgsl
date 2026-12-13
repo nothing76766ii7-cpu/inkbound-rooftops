@@ -95,7 +95,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_normal = normalize(in.normal);
     out.color = in.color;
     out.material = in.material;
-    out.clip_position = project_world(in.position);
+    var projected = project_world(in.position);
+    if (in.material == -2.0) {
+        projected.z = projected.w * 0.999999;
+    }
+    out.clip_position = projected;
     return out;
 }
 
@@ -104,7 +108,7 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let dist = length(in.position - camera.camera_pos.xyz);
     // Clean, depth-stabilized charcoal ink contour (avoids heavy black noise in distance)
-    let width = camera.fx_params.w * clamp(0.022 + dist * 0.0014, 0.020, 0.11);
+    let width = camera.fx_params.w * clamp(0.009 + dist * 0.0007, 0.009, 0.048);
     let extruded = in.position + normalize(in.normal) * width;
     out.world_pos = extruded;
     out.world_normal = normalize(in.normal);
@@ -114,8 +118,43 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// Seamless panoramic ridges and wind-scrolled cloud banks in view space.
+fn valley_sky(ray: vec3<f32>) -> vec3<f32> {
+    let day = camera.env_sky.w;
+    let sun = dot(ray, normalize(camera.env_sun.xyz));
+    let amber = 1.0 - smoothstep(0.0, 0.43, abs(day - 0.52));
+    let haze = mix(camera.env_fog.rgb, vec3<f32>(1.0,0.46,0.25), amber * 0.62);
+    let zenith = mix(vec3<f32>(0.016,0.018,0.092), vec3<f32>(0.043,0.37,0.90), day);
+    var sky = mix(haze, zenith, smoothstep(-0.09,0.75,ray.y));
+    let wind = camera.env_tint.w * 0.032;
+    let uv = ray.xz / max(0.14, ray.y + 0.08) + vec2<f32>(wind,0.0);
+    let billow = sin(uv.x*2.1 + sin(uv.y*3.3)) + cos(uv.y*2.8)
+        + 0.45*sin(uv.x*5.7 + uv.y*4.2) + 0.18*cos(uv.y*10.9-uv.x*9.0);
+    let cloud = smoothstep(0.64,0.76,billow) * smoothstep(0.02,0.27,ray.y);
+    let silver = mix(vec3<f32>(0.59,0.74,0.97), vec3<f32>(1.0,0.97,0.90),
+        smoothstep(0.81,1.10,billow + ray.y*0.52));
+    sky = mix(sky, silver * (0.06+0.94*day), cloud * 0.94);
+    sky += vec3<f32>(1.0,0.73,0.34) * day * (1.0-cloud*0.76)
+        * (0.42*pow(max(0.0,sun), 24.0) + smoothstep(0.997,0.998,sun));
+    let v = ray.xz;
+    let crags = abs(sin(18.0*v.x + 6.0*v.y)) + 0.42*abs(sin(39.0*v.y-25.0*v.x));
+    let high = 0.34 + 0.088*sin(8.0*v.y+5.0*v.x) - 0.12*crags;
+    let low = 0.105 + 0.046*cos(12.0*v.x-7.0*v.y) + 0.025*crags;
+    let snow = smoothstep(0.29,0.30,ray.y+0.033*sin(v.x*53.0));
+    let ridge = mix(vec3<f32>(0.25,0.43,0.68),vec3<f32>(0.92,0.93,1.0),snow);
+    sky = mix(sky,mix(haze,ridge*day,0.55),1.0-smoothstep(high,high+0.004,ray.y));
+    sky = mix(sky,mix(haze,vec3<f32>(0.09,0.38,0.45)*day,0.71),
+        1.0-smoothstep(low,low+0.004,ray.y));
+    return mix(sky,haze,smoothstep(0.02,0.32,-ray.y));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let stroke = dot(in.world_pos, vec3<f32>(3.7, 4.8, -3.1));
+    let footprint = fwidth(stroke);
+    if (in.material == -2.0) {
+        return vec4<f32>(valley_sky(normalize(in.world_pos-camera.camera_pos.xyz)),1.0);
+    }
     let sun_dir = normalize(camera.env_sun.xyz);
     let n = normalize(in.world_normal);
     let ndotl = dot(n, sun_dir);
@@ -129,6 +168,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var base_rgb = in.color.rgb;
+    if (in.material == -3.0) {
+        let p = in.world_pos.xz;
+        let meadow_tone = sin(p.x*0.47+sin(p.y*0.31)) + 0.7*cos(p.y*0.73-p.x*0.21);
+        let grass = mix(vec3<f32>(0.16,0.53,0.21),vec3<f32>(0.51,0.78,0.17),
+            smoothstep(-0.74,0.55,meadow_tone));
+        let lane = abs(fract(p/48.0)-vec2<f32>(0.5))*48.0;
+        let road = 1.0-smoothstep(2.1,2.35,min(lane.x,lane.y)+0.23*meadow_tone);
+        base_rgb = mix(grass,vec3<f32>(0.85,0.67,0.39),road);
+    }
     if in.material >= 0.0 {
         let tex = atlas_detail(in.world_pos, n, in.material);
         // Preserve authored material palette while giving the walls visible stone grain.
@@ -154,11 +202,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var rgb = base_rgb * camera.env_tint.rgb * shade + bounce;
     // Sun shadows shade cut halves, walls and rooftops with a 3x3 soft PCF kernel.
     let visibility = sun_visibility(in.world_pos, n);
-    rgb *= mix(0.55, 1.0, visibility);
+    let key = visibility * smoothstep(0.04, 0.12, ndotl);
+    rgb *= mix(vec3<f32>(0.56,0.67,0.90),vec3<f32>(1.06,1.0,0.90),key);
 
     // World-space pencil strokes. Fade before the lines become subpixel.
-    let stroke = dot(in.world_pos, vec3<f32>(3.7, 4.8, -3.1));
-    let footprint = fwidth(stroke);
     let pencil = 1.0 - smoothstep(0.035, 0.115 + footprint, abs(fract(stroke) - 0.5));
     let shadow = 1.0 - visibility * smoothstep(-0.24, 0.32, ndotl);
     let detail = 1.0 - smoothstep(0.12, 0.48, footprint);
