@@ -84,3 +84,40 @@ jobs:
         with:
           name: inkbound-rooftops-arm64-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  publish-preview:
+    name: Publish Android preview
+    needs: build-android-apk
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download this run's tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: inkbound-rooftops-arm64-debug-apk
+          path: apk
+
+      - name: Publish APK and checksum to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="android-preview-${GITHUB_RUN_NUMBER}"
+          file="Inkbound-Rooftops-${tag}-arm64-debug.apk"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "Release $tag already exists. Keeping the original build."
+            exit 0
+          fi
+          mv apk/*.apk "$file"
+          unzip -tq "$file"
+          unzip -Z1 "$file" | grep -E '^lib/arm64-v8a/[^/]+\.so$'
+          sha256sum "$file" > "$file.sha256"
+          gh release create "$tag" "$file" "$file.sha256" \
+            --target "$GITHUB_SHA" --prerelease --generate-notes \
+            --title "Inkbound Rooftops — Android Preview ${GITHUB_RUN_NUMBER}" \
+            --notes "Android 10+ • ARM64 • Debug-signed preview. Download the APK under Assets. Select Open World for Windsong Valley or Continue Campaign for the story. Automated tests passed. Gameplay on physical devices is unverified."
