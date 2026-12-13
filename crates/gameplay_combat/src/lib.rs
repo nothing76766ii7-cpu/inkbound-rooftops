@@ -105,6 +105,7 @@ pub struct SlashHitResult {
     pub hit_point: Vec3,
     pub knockback: Vec3,
     pub triggers_split_vfx: bool,
+    pub split_normal: Vec3,
     pub is_prop: bool,
 }
 
@@ -189,7 +190,11 @@ impl CombatState {
             return false;
         }
 
-        self.world_cut_angle = cut_angle;
+        if kind == AttackKind::Dimensional && matches!(self.state,
+            AttackState::Idle | AttackState::Charged | AttackState::Recovery) {
+            self.rift_plane_angle = cut_angle;
+            self.world_cut_angle = cut_angle;
+        }
 
         let resolved = match kind {
             AttackKind::LightA => match self.combo_step % 3 {
@@ -243,7 +248,7 @@ impl CombatState {
     /// Computes world-space `CutPlane` from camera origin, look direction, and chosen cut angle.
     pub fn build_cut_plane(eye: Vec3, look_dir: Vec3, angle: f32, range: f32, half_width: f32) -> CutPlane {
         let fwd = look_dir.normalize_or_zero();
-        let right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let right = if fwd.y.abs() > 0.99999 { Vec3::X } else { fwd.cross(Vec3::Y).normalize_or_zero() };
         let up = right.cross(fwd).normalize_or_zero();
         // Plane normal perpendicular to both `fwd` and the tilted slash line
         let normal = (up * angle.cos() - right * angle.sin()).normalize_or_zero();
@@ -298,7 +303,7 @@ impl CombatState {
         self.world_cut_preview_active = world_cut_previewing && !paused;
         if world_cut_previewing {
             self.world_cut_angle = world_cut_angle;
-            self.rift_plane_angle = world_cut_angle;
+
         }
         self.charge_ratio = if charging && !paused {
             (charge_secs / 0.35).clamp(0.0, 1.0)
@@ -353,25 +358,16 @@ impl CombatState {
 
                     if kind == AttackKind::Dimensional {
                         let fwd = look_dir.normalize_or_zero();
-                        let right = fwd.cross(Vec3::Y).normalize_or_zero();
                         self.dimensional_rift_intensity = 1.0;
-                        let mut plane = Self::build_cut_plane(
-                            eye, look_dir, self.world_cut_angle,
+                        let plane = Self::build_cut_plane(
+                            eye, look_dir, self.rift_plane_angle,
                             cfg.dimensional_range, cfg.dimensional_width,
                         );
-                        // The old plane passed through camera height; short walls
-                        // and roofs often lay entirely on one side, so nothing cut.
-                        // Aim at sliceable geometry and cut through its volume.
-                        if let Some(hit) = raycast_world(colliders, eye, fwd,
-                            cfg.dimensional_range, CollisionLayer::SLICEABLE_WORLD) {
-                            if let Some(target) = colliders.iter().find(|c| c.id == hit.collider_id) {
-                                plane.origin = target.bounds.center();
-                            }
-                        }
+                        let right = plane.forward.cross(plane.normal).normalize_or_zero();
                         out.committed_world_cut = Some(plane);
                         self.active_rifts.push(DimensionalRiftWave {
-                            origin: eye + fwd * 0.8,
-                            position: eye + fwd * 0.8,
+                            origin: plane.origin,
+                            position: plane.origin,
                             direction: fwd,
                             right,
                             traveled: 0.0,
@@ -478,12 +474,7 @@ impl CombatState {
         };
         let knockback_mag = if kind == AttackKind::Heavy { 9.5 } else { 5.0 };
 
-        let mut samples = [Vec3::ZERO; 6];
-        for i in 0..5 {
-            let t = i as f32 / 4.0;
-            samples[i] = base.lerp(tip, t);
-        }
-        samples[5] = self.prev_blade_tip.map_or(tip, |p| p.lerp(tip, 0.5));
+        let previous = self.prev_blade_tip.unwrap_or(tip);
 
         for col in colliders {
             if !col.active || !col.layers.intersects(cfg.allowed_target_layers) {
@@ -500,10 +491,8 @@ impl CombatState {
                 continue;
             }
 
-            let mut touched = samples.iter().any(|&pt| {
-                let closest = col.bounds.closest_point(pt);
-                closest.distance(pt) <= cfg.blade_sweep_radius
-            });
+            let mut touched = blade_contact(base, tip, &col.bounds, cfg.blade_sweep_radius)
+                || blade_contact(previous, tip, &col.bounds, cfg.blade_sweep_radius);
 
             if !touched && aim_assist && dist <= cfg.melee_reach {
                 let dir = to_target.normalize_or_zero();
@@ -547,6 +536,7 @@ impl CombatState {
                 damage: final_damage,
                 hit_point,
                 knockback: fwd * knockback_mag + Vec3::Y * 2.5,
+                split_normal: fwd.cross(blade_vec).normalize_or_zero(),
                 triggers_split_vfx: kind == AttackKind::Heavy
                     || col.layers.contains(CollisionLayer::SLASHABLE_PROP),
                 is_prop: col.layers.contains(CollisionLayer::SLASHABLE_PROP),
@@ -567,16 +557,13 @@ impl CombatState {
 
         for wave in &mut self.active_rifts {
             let prev_pos = wave.position;
-            let next_pos = prev_pos + wave.direction * step_dist;
+            let advance = step_dist.min((wave.max_range - wave.traveled).max(0.0));
+            let next_pos = prev_pos + wave.direction * advance;
             wave.position = next_pos;
-            wave.traveled += step_dist;
+            wave.traveled += advance;
 
-            let half = Vec3::new(
-                wave.width * 0.5 + step_dist * 0.5,
-                1.4,
-                wave.width * 0.5 + step_dist * 0.5,
-            );
-            let swept_box = Aabb::from_center_half_extents(prev_pos.lerp(next_pos, 0.5), half);
+            let sweep = CutPlane::new(prev_pos, wave.right.cross(wave.direction),
+                wave.direction, advance, wave.width);
 
             for col in colliders {
                 if !col.active || !col.layers.intersects(CollisionLayer::SLASHABLE_ENEMY) {
@@ -585,7 +572,7 @@ impl CombatState {
                 if wave.hit_ids.contains(&col.id) {
                     continue;
                 }
-                if swept_box.intersects_aabb(&col.bounds) {
+                if sweep.intersects_aabb(&col.bounds) {
                     wave.hit_ids.push(col.id);
                     let is_marked = marked_enemy_ids.contains(&col.id);
                     let dmg = if is_marked {
@@ -593,7 +580,8 @@ impl CombatState {
                     } else {
                         cfg.dimensional_damage
                     };
-                    let hit_pt = col.bounds.center();
+                    let center = col.bounds.center();
+                    let hit_pt = center - sweep.normal * sweep.signed_distance(center);
                     new_sparks.push((hit_pt, -wave.direction));
                     out.hits.push(SlashHitResult {
                         collider_id: col.id,
@@ -601,6 +589,7 @@ impl CombatState {
                         damage: dmg,
                         hit_point: hit_pt,
                         knockback: wave.direction * 14.0 + Vec3::Y * 3.5,
+                        split_normal: sweep.normal,
                         triggers_split_vfx: true,
                         is_prop: false,
                     });
@@ -632,10 +621,73 @@ impl CombatState {
     }
 }
 
+/// Distance to an AABB is piecewise quadratic along a segment. Split at
+/// slab crossings and minimize on each interval without allocating.
+fn blade_contact(a: Vec3, b: Vec3, bounds: &Aabb, radius: f32) -> bool {
+    let d = b-a;
+    let mut stops = [0.0_f32; 8];
+    stops[1] = 1.0;
+    let mut count = 2;
+    for i in 0..3 {
+        if d[i].abs() < 1e-7 { continue; }
+        for face in [bounds.min[i], bounds.max[i]] {
+            let t = (face-a[i])/d[i];
+            if (0.0..1.0).contains(&t) {
+                stops[count] = t;
+                count += 1;
+            }
+        }
+    }
+    stops[..count].sort_unstable_by(f32::total_cmp);
+    for w in stops[..count].windows(2) {
+        let mid = a+d*((w[0]+w[1])*0.5);
+        let mut numerator = 0.0;
+        let mut denom = 0.0;
+        for i in 0..3 {
+            let c = mid[i].clamp(bounds.min[i],bounds.max[i]);
+            if c != mid[i] {
+                numerator += d[i]*(c-a[i]);
+                denom += d[i]*d[i];
+            }
+        }
+        let t = if denom > 0.0 { (numerator/denom).clamp(w[0],w[1]) } else { w[0] };
+        let p = a+d*t;
+        if bounds.closest_point(p).distance_squared(p) <= radius*radius { return true; }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use engine_core::FIXED_DT;
+
+    #[test]
+    fn blade_detects_thin_targets_and_rejects_corner_misses() {
+        let b = Aabb::from_center_half_extents(Vec3::X*0.37,Vec3::splat(0.01));
+        assert!(blade_contact(Vec3::ZERO,Vec3::X*3.0,&b,0.001));
+        let offset = Vec3::new(0.0,0.10,0.10);
+        assert!(!blade_contact(offset,offset+Vec3::X*3.0,&b,0.11));
+    }
+
+    #[test]
+    fn rift_uses_its_tilt_and_hits_once() {
+        let cfg = SlashConfig::default();
+        let mut combat = CombatState::default();
+        let mut hits = Vec::new();
+        let targets = [Vec3::new(0.0,3.0,-4.0), Vec3::new(2.0,0.0,-4.0)].map(|p| Collider {
+            id: if p.x == 0.0 {1} else {2}, surface_id: 1, cell_id: (0,0),
+            bounds: Aabb::from_center_half_extents(p,Vec3::splat(0.25)),
+            layers: CollisionLayer::SLASHABLE_ENEMY, active:true,
+        });
+        combat.request_attack(AttackKind::Dimensional,std::f32::consts::FRAC_PI_2,false,&cfg);
+        for _ in 0..80 {
+            let tick = combat.step(FIXED_DT,Vec3::ZERO,Vec3::NEG_Z,false,0.0,false,0.0,
+                false,false,&targets,&[],&cfg);
+            hits.extend(tick.hits.iter().map(|h| h.collider_id));
+        }
+        assert_eq!(hits,vec![1]);
+    }
 
     #[test]
     fn enemy_sword_buttons_never_emit_world_cut_planes() {

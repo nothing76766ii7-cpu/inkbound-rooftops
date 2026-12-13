@@ -34,6 +34,9 @@ pub struct SaveSlot {
     pub district: String,
     pub solved_puzzles: Vec<String>,
     pub collectibles: Vec<String>,
+    /// 0 available, 1 accepted, 2 guardian defeated, 3 reward collected.
+    #[serde(default)]
+    pub hunts: [u8; 3],
     pub player_state: PlayerState,
     pub persistent_paint: Vec<PaintStroke>,
     #[serde(default)]
@@ -60,6 +63,7 @@ impl SaveSlot {
             district: district.into(),
             solved_puzzles: Vec::new(),
             collectibles: Vec::new(),
+            hunts: [0; 3],
             player_state,
             persistent_paint: Vec::new(),
             world_cuts: Vec::new(),

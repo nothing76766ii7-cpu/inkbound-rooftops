@@ -42,18 +42,23 @@ impl CutPlane {
     /// Quick broadphase test: does this cut plane's finite sweep box intersect `bounds`
     /// and do `bounds` corners straddle both sides of the plane?
     pub fn intersects_aabb(&self, bounds: &Aabb) -> bool {
-        let center = bounds.center();
-        let to_c = center - self.origin;
-        let along = to_c.dot(self.forward);
-        let radius = bounds.half_extents().length();
-        if along < -radius || along > self.range + radius {
+        // Separating axes of the finite slash rectangle and target box.
+        // A sphere around a tall building used to register hits far off the line.
+        let side = self.forward.cross(self.normal).normalize_or_zero();
+        if side == Vec3::ZERO || self.range <= 0.0 || self.half_width <= 0.0 {
             return false;
         }
-        // Check lateral distance from cut center ray
-        let closest_on_ray = self.origin + self.forward * along.clamp(0.0, self.range);
-        let lateral = (center - closest_on_ray).length();
-        if lateral > self.half_width + radius {
-            return false;
+        let along = self.forward * (self.range * 0.5);
+        let across = side * self.half_width;
+        let delta = bounds.center() - self.origin - along;
+        let separated = |axis: Vec3| {
+            delta.dot(axis).abs() > bounds.half_extents().dot(axis.abs())
+                + along.dot(axis).abs() + across.dot(axis).abs() + PLANE_EPS
+        };
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            if separated(axis) || separated(axis.cross(self.forward)) || separated(axis.cross(side)) {
+                return false;
+            }
         }
 
         // Verify corners actually lie on both sides of the plane
@@ -256,6 +261,8 @@ impl SliceableMesh {
         let mut pos_tris = Vec::with_capacity(self.tris.len());
         let mut neg_tris = Vec::with_capacity(self.tris.len());
         let mut cut_points: Vec<Vec3> = Vec::new();
+        let side = plane.forward.cross(plane.normal).normalize_or_zero();
+        let mut touched = false;
 
         for tri in &self.tris {
             let d = [
@@ -287,6 +294,26 @@ impl SliceableMesh {
                 let p01 = v0.lerp(v1, t01);
                 let p02 = v0.lerp(v2, t02);
 
+                // Clip the actual contact segment in the local slash frame.
+                // An overlapping bounding box alone cannot authorize a split.
+                let a = p01 - plane.origin;
+                let edge = p02 - p01;
+                let mut lo = 0.0_f32;
+                let mut hi = 1.0_f32;
+                for (axis, min, max) in [(plane.forward, 0.0, plane.range),
+                                          (side, -plane.half_width, plane.half_width)] {
+                    let start = a.dot(axis);
+                    let slope = edge.dot(axis);
+                    if slope.abs() < PLANE_EPS {
+                        if start < min - PLANE_EPS || start > max + PLANE_EPS { hi = -1.0; }
+                    } else {
+                        let t0 = (min - start) / slope;
+                        let t1 = (max - start) / slope;
+                        lo = lo.max(t0.min(t1));
+                        hi = hi.min(t0.max(t1));
+                    }
+                }
+                touched |= lo <= hi && edge.length_squared() > PLANE_EPS * PLANE_EPS;
                 cut_points.push(p01);
                 cut_points.push(p02);
 
@@ -308,7 +335,7 @@ impl SliceableMesh {
             }
         }
 
-        if pos_tris.is_empty() || neg_tris.is_empty() {
+        if !touched || pos_tris.is_empty() || neg_tris.is_empty() {
             return None;
         }
 
@@ -383,6 +410,16 @@ fn build_cut_caps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_slash_rejects_tall_off_axis_objects_and_past_endpoints() {
+        let plane = CutPlane::new(Vec3::ZERO, Vec3::Y, Vec3::NEG_Z, 6.0, 1.0);
+        for p in [Vec3::new(2.0,0.0,-2.0), Vec3::new(0.0,0.0,-7.0), Vec3::Z] {
+            let b = Aabb::from_center_half_extents(p, Vec3::new(0.25,30.0,0.25));
+            assert!(!plane.intersects_aabb(&b));
+            assert!(SliceableMesh::from_box(b, [1.0;4]).slice(&plane, [1.0;4]).is_none());
+        }
+    }
 
     #[test]
     fn authored_roof_obj_imports_as_real_triangles_and_slices() {

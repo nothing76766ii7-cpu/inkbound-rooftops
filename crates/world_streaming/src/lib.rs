@@ -3,7 +3,7 @@
 
 pub mod campaign;
 mod valley;
-pub use valley::grove;
+pub use valley::{grove, HUNTS};
 pub use campaign::{atmosphere, level_theme, story_beat, CAMPAIGN_LEVELS};
 
 use engine_core::mesh_slicer::{CutPlane, SliceableMesh};
@@ -24,6 +24,7 @@ pub enum LodLevel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaterialKind {
+    Foliage,
     Meadow,
     WhitePlasterWall,
     WarmPlasterWall,
@@ -39,6 +40,7 @@ pub enum MaterialKind {
 impl MaterialKind {
     pub fn exterior_color(self) -> [f32; 4] {
         match self {
+            Self::Foliage => [0.23, 0.61, 0.18, 1.0],
             Self::Meadow => [0.32, 0.67, 0.19, 1.0],
             Self::WhitePlasterWall => Palette::PAPER,
             Self::WarmPlasterWall => [0.935, 0.918, 0.885, 1.0],
@@ -1246,6 +1248,7 @@ impl WorldStreamer {
     /// This is an AABB-based structural approximation, not an FEM building solver.
     pub fn reconcile_structural_support(&mut self) {
         for cell in self.cells.values_mut() {
+            if self.level_number == 0 && cell.lod != LodLevel::Lod0Full { continue; }
             let mut supported: HashSet<u64> = cell.modules.iter()
                 .filter(|m| !m.is_dynamic && m.bounds.min.y + m.offset.y <= m.floor_y + 0.22)
                 .map(|m| m.id).collect();
@@ -1264,11 +1267,17 @@ impl WorldStreamer {
                         let oz = (above.max.z.min(below.max.z) - above.min.z.max(below.min.z)).max(0.0);
                         let overlap = ox * oz;
                         let base_area = (above.max.x - above.min.x) * (above.max.z - above.min.z);
-                        let wall_attached = candidate.layers == CollisionLayer::NONE
+                        if candidate.material == MaterialKind::Foliage {
+                            return base.material == MaterialKind::SlashableProp &&
+                                overlap > 0.01 && below.max.y >= above.center().y - 0.15;
+                        }
+                        let porch = self.level_number == 0 && base.material == MaterialKind::OrangeTiledRoof
+                            && touching && overlap >= 0.06 && below.min.y <= 0.1;
+                        let wall_attached = !candidate.layers.is_solid()
                             && above.min.y >= below.min.y - 0.15
                             && above.max.y <= below.max.y + 0.15
                             && overlap >= base_area * 0.015;
-                        (touching && overlap >= base_area * 0.12) || wall_attached
+                        (touching && overlap >= base_area * 0.12) || wall_attached || porch
                     }) {
                         changed |= supported.insert(candidate.id);
                     }
