@@ -735,7 +735,8 @@ impl SketchRenderer {
             });
 
         // Shadow-map pass: all buildings, roof tiles, cut halves, props and enemies.
-        if !low && shadow_vertex_count > 0 {
+        // Static buildings still cast shadows when there are no moving actors.
+        if !low {
             let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Shadow Map Pass"), color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
