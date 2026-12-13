@@ -1107,6 +1107,37 @@ mod level_progression_tests {
     }
 
     #[test]
+    fn legacy_cuts_survive_until_reset_and_new_seed_persists() {
+        let dir = std::env::temp_dir().join("inkbound_valley_migration");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = GameApp::new(dir.clone());
+        app.enter_map(true);
+        app.world_seed = world_streaming::terrain::LEGACY;
+        app.rebuild_level(false);
+        app.discovered = vec!["wind_4".into()];
+        app.hunts = [1,2,3];
+        let point = app.world.cells.values().flat_map(|c| c.modules.iter())
+            .find(|m| m.remaining_cuts > 0 && m.material == world_streaming::MaterialKind::WarmPlasterWall)
+            .unwrap().bounds.center();
+        app.world.update_streaming(point);
+        let cut = CutPlane::new(point, Vec3::Y, Vec3::NEG_Z, 8., 12.);
+        assert!(app.world.apply_world_cut(cut, true) > 0);
+        app.enter_map(false);
+        app.enter_map(true);
+        assert_eq!(app.world_seed, world_streaming::terrain::LEGACY);
+        assert_eq!(app.world.cut_history.len(), 1);
+        app.restart_level();
+        let seed = app.world_seed;
+        assert_ne!(seed, world_streaming::terrain::LEGACY);
+        app.enter_map(false);
+        app.enter_map(true);
+        assert_eq!(app.world_seed, seed);
+        assert_eq!(app.hunts, [1,2,3]);
+        assert_eq!(app.discovered, ["wind_4"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn valley_discovery_survives_switching_and_does_not_end_the_level() {
         let path = std::env::temp_dir().join("inkbound_valley_switch");
         let _ = std::fs::remove_dir_all(&path);

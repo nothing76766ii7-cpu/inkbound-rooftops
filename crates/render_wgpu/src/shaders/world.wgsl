@@ -244,8 +244,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     rgb = rgb * (0.92 + sky_fill) + vec3<f32>(0.32, 0.18, 0.10) * warm_bounce;
     // Low-amplitude material grain gives plaster/stone visual depth without
     // texture fetches, important on memory-limited Android devices.
-    let grain = fract(sin(dot(floor(in.world_pos.xz * 4.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-    rgb = rgb * (0.974 + grain * 0.026);
+    if camera.camera_pos.w >= 0.5 {
+        let grain = fract(sin(dot(floor(in.world_pos.xz * 4.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        rgb = rgb * (0.974 + grain * 0.026);
+    }
 
     // Day-night illumination: at midnight cool moonlight replaces harsh diffuse.
     let day = camera.env_sky.w;
