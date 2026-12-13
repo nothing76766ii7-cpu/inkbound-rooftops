@@ -184,9 +184,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let meadow_tone = sin(p.x*0.47+sin(p.y*0.31)) + 0.7*cos(p.y*0.73-p.x*0.21);
         let grass = mix(vec3<f32>(0.16,0.53,0.21),vec3<f32>(0.51,0.78,0.17),
             smoothstep(-0.74,0.55,meadow_tone));
-        let lane = abs(fract(p/48.0)-vec2<f32>(0.5))*48.0;
+        let bend = vec2<f32>(sin(p.y*0.082+sin(p.y*0.037)),cos(p.x*0.077+sin(p.x*0.055)));
+        let lane = abs(fract((p + 2.5*bend)/48.0)-vec2<f32>(0.5))*48.0;
         let road = 1.0-smoothstep(2.1,2.35,min(lane.x,lane.y)+0.23*meadow_tone);
-        base_rgb = mix(grass,vec3<f32>(0.85,0.67,0.39),road);
+        let hill = smoothstep(0.15,2.8,in.world_pos.y);
+        let upland = mix(grass,vec3<f32>(0.67,0.79,0.26),hill*0.5);
+        let frost = smoothstep(197.0,275.0,-p.y+meadow_tone*6.0);
+        let leaves = smoothstep(213.0,280.0,p.y+meadow_tone*7.0);
+        let meadow = mix(mix(upland,vec3<f32>(0.78,0.89,0.96),frost),
+            vec3<f32>(0.77,0.42,0.12),leaves*0.66);
+        base_rgb = mix(meadow,vec3<f32>(0.85,0.67,0.39),road);
     }
     if in.material >= 0.0 {
         let tex = atlas_detail(in.world_pos, n, in.material);

@@ -43,9 +43,18 @@ fn emit(world_verts: &mut Vec<WorldVertex>, m:&SliceableModule) {
     }
 }
 
-fn bake(cell:&WorldCell, simple:bool, valley:bool) -> Vec<WorldVertex> {
+fn bake(cell:&WorldCell, simple:bool, valley:bool, seed:u64) -> Vec<WorldVertex> {
     let mut vertices = Vec::with_capacity(2048);
     for m in cell.modules.iter().filter(|m| fixed(m)) {
+        if valley && m.material == MaterialKind::Meadow && seed != world_streaming::terrain::LEGACY {
+            for tri in world_streaming::terrain::surface(seed,cell.id) {
+                for point in tri.v {
+                    vertices.push(WorldVertex { position:point.to_array(),normal:tri.normal.to_array(),
+                        color:tri.color,material:-3.0 });
+                }
+            }
+            continue;
+        }
         if valley && simple {
             if !m.layers.is_solid() && !matches!(m.material, MaterialKind::Foliage | MaterialKind::CheckpointShrine) {
                 continue;
@@ -87,7 +96,7 @@ pub fn prepare(cache:&mut Cache, device:&wgpu::Device, world:&WorldStreamer,
         for m in cell.modules.iter().filter(|m| !fixed(m)) { emit(dynamic,m); }
         let ids = || cell.modules.iter().filter(|m| fixed(m)).map(|m| m.id);
         if !cache.get(&cell.id).is_some_and(|b| b.simple == simple && b.ids.iter().copied().eq(ids())) {
-            let data = bake(cell,simple,valley);
+            let data = bake(cell,simple,valley,world.level_seed);
             if data.is_empty() { cache.remove(&cell.id); continue; }
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label:Some("Streamed buildings"),contents:bytemuck::cast_slice(&data),usage:wgpu::BufferUsages::VERTEX,
@@ -123,12 +132,12 @@ mod tests {
         let (mut world,_,_) = WorldStreamer::build_valley(42);
         let cell = &world.cells[&(0,0)];
         let ids:Vec<_> = cell.modules.iter().filter(|m| fixed(m)).map(|m|m.id).collect();
-        let full = bake(cell,false,true).len();
-        let far = bake(cell,true,true).len();
+        let full = bake(cell,false,true,42).len();
+        let far = bake(cell,true,true,42).len();
         assert!(far < full);
         assert_eq!(ids.len(),cell.modules.len());
         let cached:usize = world.cells.values().filter(|c|c.lod!=LodLevel::Unloaded)
-            .map(|c| bake(c,c.lod==LodLevel::Lod1Silhouette,true).len()).sum();
+            .map(|c| bake(c,c.lod==LodLevel::Lod1Silhouette,true,42).len()).sum();
         println!("Static scenery vertices cached at spawn {cached}, center cell full {full}, distant {far}");
         let p = cell.modules.iter().find(|m| m.material==MaterialKind::SlashableProp).unwrap().bounds.center();
         let cut = engine_core::mesh_slicer::CutPlane::new(p+Vec3::Z*2.0,Vec3::Y,Vec3::NEG_Z,4.0,1.0);

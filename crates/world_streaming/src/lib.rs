@@ -3,6 +3,7 @@
 
 pub mod campaign;
 mod valley;
+pub mod terrain;
 pub use valley::{grove, HUNTS};
 pub use campaign::{atmosphere, level_theme, story_beat, CAMPAIGN_LEVELS};
 

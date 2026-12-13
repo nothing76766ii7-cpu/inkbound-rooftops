@@ -289,6 +289,11 @@ impl PlayerState {
         cfg: &MovementConfig,
         dt: f32,
     ) -> PlayerStepEvents {
+        self.step_on_surface(input,colliders,cfg,dt,|_| None)
+    }
+
+    pub fn step_on_surface(&mut self, input:&InputFrame, colliders:&[Collider],
+        cfg:&MovementConfig, dt:f32, ground:impl Fn(Vec3)->Option<f32>) -> PlayerStepEvents {
         let mut events = PlayerStepEvents::default();
         self.prev_position = self.position;
 
@@ -484,6 +489,17 @@ impl PlayerState {
             }
         }
 
+        if let Some(y) = ground(self.position) {
+            let gap = self.position.y-y;
+            // Follow downhill slopes without cancelling upward jump impulses.
+            if gap < 0.0 || (was_grounded && self.velocity.y <= 0.0 && gap < 0.23) {
+                self.position.y = y;
+                if self.velocity.y <= 0.0 {
+                    self.velocity.y = 0.0;
+                    self.grounded = true;
+                }
+            }
+        }
         if !was_grounded && self.grounded && pre_impact_vy < -4.5 {
             let impact = (-pre_impact_vy / 18.0).clamp(0.0, 1.0);
             events.landed_impact = impact;

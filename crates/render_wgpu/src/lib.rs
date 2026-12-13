@@ -722,7 +722,7 @@ impl SketchRenderer {
             }
         }
 
-        let hud_verts: Vec<_> = ui_verts.iter().map(|v| HudVertex { pos:v.pos,color:v.color }).collect();
+        let hud_verts: Vec<_> = ui_verts.iter().map(|v| HudVertex { position:v.pos,color:v.color }).collect();
         let [main, effects, hud] = &mut self.streams;
         let world_vbuf = scenery::stream(main,&self.device,&self.queue,&world_verts).expect("sky geometry");
         let vfx_vbuf = scenery::stream(effects,&self.device,&self.queue,&vfx_verts);

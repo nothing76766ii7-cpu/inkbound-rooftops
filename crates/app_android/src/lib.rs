@@ -150,13 +150,23 @@ impl GameApp {
         }
     }
 
+    fn valley_seed() -> u64 {
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_or(1, |t| t.as_nanos() as u64);
+        if seed == world_streaming::terrain::LEGACY { 1 } else { seed.max(1) }
+    }
+
     fn enter_map(&mut self, open: bool) {
         if self.open_world != open {
             self.autosave();
             self.open_world = open;
             let saved = self.save_manager.load(open as u8).ok();
             self.level_number = saved.as_ref().map_or(1, |s| s.level_number.clamp(1, CAMPAIGN_LEVELS));
-            self.world_seed = saved.as_ref().map_or(0xA11C_E50D_1234_BEEF, |s| s.world_seed);
+            let migrate = open && saved.as_ref().is_some_and(|s|
+                s.world_seed == world_streaming::terrain::LEGACY && s.world_cuts.is_empty());
+            self.world_seed = if open && (saved.is_none() || migrate) {
+                Self::valley_seed()
+            } else { saved.as_ref().map_or(0xA11C_E50D_1234_BEEF, |s| s.world_seed) };
             self.day_phase = saved.as_ref().map_or(0.43, |s| s.day_phase);
             self.player = PlayerState::default();
             self.discovered.clear();
@@ -164,11 +174,13 @@ impl GameApp {
             self.rebuild_level(false);
             if let Some(slot) = saved {
                 self.player = slot.player_state;
+                if migrate { self.player.respawn_at_checkpoint(); }
                 self.discovered = slot.collectibles;
                 self.world.replay_cut_history(&slot.world_cuts);
                 self.world.update_streaming(self.player.position);
                 self.checkpoint_cut_count = slot.checkpoint_cut_count;
             }
+            if open { self.autosave(); }
         }
         self.screen = ScreenState::InGameHud;
     }
@@ -260,6 +272,10 @@ impl GameApp {
     }
 
     fn restart_level(&mut self) {
+        // Old saves with cuts keep their layout until the player resets structures.
+        if self.open_world && self.world_seed == world_streaming::terrain::LEGACY {
+            self.world_seed = Self::valley_seed();
+        }
         self.rebuild_level(false);
         self.screen = ScreenState::InGameHud;
         self.autosave();
@@ -420,7 +436,9 @@ impl GameApp {
         // 2. Player traversal
         let p_events = self
             .player
-            .step(&frame_input, &colliders, &self.movement_cfg, FIXED_DT);
+            .step_on_surface(&frame_input, &colliders, &self.movement_cfg, FIXED_DT, |p| {
+                if self.open_world { world_streaming::terrain::height(self.world_seed,p) } else { None }
+            });
         // Apply rope constraints AFTER ordinary movement, so collision/movement
         // cannot erase the web's tension and pull every fixed tick.
         if self.brush_hook.tick(&mut self.player, frame_input.move_vec,
