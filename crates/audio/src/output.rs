@@ -41,6 +41,9 @@ fn sound_index(event: SfxEvent) -> usize {
         SfxEvent::HookAttach => 14, SfxEvent::HookRelease => 15,
         SfxEvent::HookMiss => 16, SfxEvent::HookReel => 17,
         SfxEvent::StoneCrack => 18, SfxEvent::DebrisFall => 19,
+        SfxEvent::FlowStart => BANK.len(),
+        SfxEvent::FlowRise => BANK.len() + 1,
+        SfxEvent::FlowSurge => BANK.len() + 2,
     }
 }
 
@@ -76,6 +79,20 @@ fn decode_wav(data: &[u8]) -> Result<Vec<i16>, &'static str> {
 #[derive(Clone)]
 struct Voice { clip: usize, position: usize, gain: f32 }
 
+// Generate the three bell strokes once, off the AAudio callback thread.
+fn flow_bell(hz: f32, finish: bool) -> Vec<i16> {
+    let duration = if finish { 0.56 } else { 0.24 };
+    (0..(duration * SAMPLE_RATE as f32) as usize).map(|i| {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let phase = std::f32::consts::TAU * hz * t;
+        let attack = (t * 250.0).min(1.0);
+        let decay = (1.0 - t / duration).powi(3);
+        let overtone = 0.26 * (2.01 * phase).sin() * decay;
+        let fifth = if finish { 0.35 * (1.5 * phase).sin() } else { 0.0 };
+        ((phase.sin() + overtone + fifth) * attack * decay * 18000.0) as i16
+    }).collect()
+}
+
 struct Mixer {
     samples: Vec<Vec<i16>>,
     voices: Vec<Voice>,
@@ -84,14 +101,20 @@ struct Mixer {
 
 impl Mixer {
     fn new() -> Self {
-        Self { samples: BANK.iter().map(|b| decode_wav(b).expect("Embedded SFX WAV must be valid")).collect(),
+        let mut samples: Vec<_> = BANK.iter()
+            .map(|b| decode_wav(b).expect("Embedded SFX WAV must be valid")).collect();
+        samples.extend([flow_bell(523.25, false), flow_bell(659.25, false), flow_bell(783.99, true)]);
+        Self { samples,
             voices: Vec::with_capacity(MAX_VOICES), master_gain: 0.8 }
     }
     fn enqueue(&mut self, events: &[SfxEvent], gain: f32) {
         self.master_gain = gain.clamp(0.0, 1.0);
         for event in events {
             // Repeated footsteps are the quietest voices, avoiding audio overload.
-            let local = match event { SfxEvent::FootstepRoof => 0.34,
+            let local = match event {
+                SfxEvent::FlowStart | SfxEvent::FlowRise => 0.32,
+                SfxEvent::FlowSurge => 0.45,
+                SfxEvent::FootstepRoof => 0.34,
                 SfxEvent::HookReel => 0.48, SfxEvent::UiTick => 0.33,
                 SfxEvent::DimensionalSlashRift => 0.95,
                 SfxEvent::DebrisFall => 0.85, _ => 0.72 };
@@ -210,6 +233,20 @@ impl AudioOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flow_cues_are_audible_and_respect_mute() {
+        for cue in [SfxEvent::FlowStart, SfxEvent::FlowRise, SfxEvent::FlowSurge] {
+            let mut mixer = Mixer::new();
+            let mut pcm = [0i16; 4096];
+            mixer.enqueue(&[cue], 1.0);
+            mixer.mix_stereo(&mut pcm);
+            assert!(pcm.iter().any(|&s| s != 0));
+            mixer.enqueue(&[], 0.0);
+            mixer.mix_stereo(&mut pcm);
+            assert!(pcm.iter().all(|&s| s == 0));
+        }
+    }
+
     #[test]
     fn wav_bank_is_valid_mono_pcm_48khz() {
         assert_eq!(BANK.len(), 20);

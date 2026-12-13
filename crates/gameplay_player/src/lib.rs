@@ -7,6 +7,9 @@
 use engine_core::{raycast_world, Capsule, Collider, CollisionLayer};
 use glam::{Mat4, Vec3};
 use platform_input::InputFrame;
+
+mod flow;
+pub use flow::{Flow, Trick};
 use serde::{Deserialize, Serialize};
 
 /// Explicit locomotion state graph (PRD 4.4).
