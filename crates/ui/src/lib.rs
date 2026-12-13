@@ -481,7 +481,7 @@ pub fn build_ui_vertices(
         }
         ScreenState::Tutorial => {
             push_rect(&mut verts, 0.0, 0.0, 1.0, 1.0, [0.045, 0.065, 0.095, 0.97]);
-            let pages: [(&str, [&str; 4]); 5] = [
+            let pages = [
                 ("01 / MOVE AND PARKOUR", ["LEFT STICK: MOVE", "RIGHT SWIPE: LOOK", "JUMP: LEAP / WALL JUMP", "DASH AND SLIDE: KEEP MOMENTUM"]),
                 ("02 / BRUSH WEB", ["AIM AT WALLS OR HIGH ROOFS", "TEAL RETICLE: VALID ANCHOR", "MOVE: STEER  SPRINT: REEL IN", "JUMP: LAUNCH  HOOK: DETACH"]),
                 ("03 / COMBAT VS WORLD CUT", ["SWORD: ENEMIES ONLY", "HEAVY: MORE ENEMY DAMAGE", "RIFT BUTTON: CUT BUILDINGS", "SWORD NEVER BREAKS ROOFS"]),
@@ -520,6 +520,21 @@ mod tests {
         let verts = build_ui_vertices(ScreenState::InGameHud, &hud, &settings, 16.0 / 9.0);
         assert!(verts.len() > 600, "Circular buttons and vector icons should emit rich triangle mesh");
         assert_eq!(verts.len() % 3, 0, "UI mesh must be valid triangle list");
+    }
+
+    #[test]
+    fn flow_tutorial_and_meter_generate_triangles() {
+        let hud = HudSnapshot {
+            tutorial_page: 5,
+            flow_count: 3,
+            flow_fraction: 0.5,
+            ..HudSnapshot::default()
+        };
+        for screen in [ScreenState::Tutorial, ScreenState::InGameHud] {
+            let mesh = build_ui_vertices(screen, &hud, &GameSettings::default(), 2.0);
+            assert!(!mesh.is_empty());
+            assert_eq!(mesh.len() % 3, 0);
+        }
     }
 
     #[test]
