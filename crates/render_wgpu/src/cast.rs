@@ -129,9 +129,44 @@ pub(super) fn draw(out:&mut Vec<WorldVertex>, camera:Vec3, time:f32, valley:bool
             if a.state == WraithState::TelegraphAttack { cast=1.0; tint=[1.0,0.12,0.055,1.0]; }
             if a.state == WraithState::Stagger { cast = -0.23; }
         }
+        let first = out.len();
         let mut figure = Figure { out, p, x:Vec3::Y.cross(z), z, scale:if boss {1.75} else {1.0},
             sides: if delta.length()<16.0 { 8 } else { 5 } };
         figure.portrait(style,w.is_some(),boss,tint,time,step,cast);
+        if let Some(a) = w.filter(|a| a.state == WraithState::Defeated) {
+            // Clip every triangle along the actual impact plane, then dissolve
+            // the two halves into shrinking fragments of light.
+            let original = out.split_off(first);
+            for tri in original.chunks_exact(3) {
+                for sign in [-1.0,1.0] {
+                    let normal = a.split_normal * sign;
+                    let mut poly = [Vec3::ZERO;4];
+                    let mut count = 0;
+                    for i in 0..3 {
+                        let u = Vec3::from_array(tri[i].position);
+                        let v = Vec3::from_array(tri[(i+1)%3].position);
+                        let du = (u-a.split_point).dot(normal);
+                        let dv = (v-a.split_point).dot(normal);
+                        if du >= 0.0 { poly[count]=u; count+=1; }
+                        if (du >= 0.0) != (dv >= 0.0) {
+                            poly[count]=u.lerp(v,du/(du-dv)); count+=1;
+                        }
+                    }
+                    if count < 3 { continue; }
+                    let mid = poly[..count].iter().copied().sum::<Vec3>() / count as f32;
+                    let fade = a.split_offset/1.2;
+                    for k in 2..count {
+                        for j in [0,k-1,k] {
+                            let mut vertex = tri[0];
+                            vertex.position = (poly[j].lerp(mid,fade*fade) +
+                                normal*a.split_offset*0.53 + Vec3::Y*fade*0.44).to_array();
+                            vertex.color = [0.18+0.82*fade,0.86,1.0,1.0];
+                            out.push(vertex);
+                        }
+                    }
+                }
+            }
+        }
     };
     if valley {
         for (i,h) in world_streaming::HUNTS.iter().enumerate() {
@@ -139,7 +174,7 @@ pub(super) fn draw(out:&mut Vec<WorldVertex>, camera:Vec3, time:f32, valley:bool
         }
     }
     for w in enemies {
-        if w.state != WraithState::Defeated {
+        if w.state != WraithState::Defeated || (w.split_offset > 0.0 && w.split_offset < 1.2) {
             draw_one(w.position, (w.id.wrapping_sub(1)%3) as usize, Some(w));
         }
     }
@@ -158,5 +193,24 @@ pub(super) fn warnings(out:&mut Vec<WorldVertex>, enemies:&[InkWraith]) {
             push_quad(out,c+a,c+b,c+b*0.92,c+a*0.92,Vec3::Y,[1.0,0.08,0.025,0.95]);
             push_quad(out,c+a*0.92,c+b*0.92,c,c,Vec3::Y,[1.0,0.05,0.02,0.18]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn guides_guardians_and_split_faces_emit_finite_triangles() {
+        let mut w = InkWraith::new(310001,(0,0),Vec3::ZERO,Vec3::X,Vec3::Z);
+        let mut verts = Vec::new();
+        draw(&mut verts,Vec3::new(24.0,7.0,24.0),0.0,true,&[]);
+        assert!(verts.len()>300);
+        verts.clear();
+        w.take_damage(999.0, Vec3::ZERO,true);
+        w.split_normal = Vec3::new(0.4,0.9,0.0).normalize();
+        draw(&mut verts,Vec3::Z*4.0,1.0,false,&[w]);
+        assert!(verts.len()>300);
+        assert_eq!(verts.len()%3,0);
+        assert!(verts.iter().all(|v| Vec3::from_array(v.position).is_finite()));
     }
 }

@@ -4,11 +4,27 @@ Choose **Open World** on the main menu (Enter on desktop). **Continue Campaign**
 
 ## Exploring the valley
 
-Visit nine rooftop shrines in any order across five districts. On the north-up map, the white arrow shows your heading. Orange marks are undiscovered shrines and teal marks are visited shrines. Step onto the center of a shrine to set your checkpoint. The first visit restores health and pigment. You can continue exploring after lighting all nine.
+Visit 25 rooftop shrines in any order across nine districts. On the north-up map, the white arrow shows your heading. Orange marks are undiscovered shrines and teal marks are visited shrines. Step onto the center of a shrine to set your checkpoint. The first visit restores health and pigment. You can continue exploring after lighting all 25.
 
 Follow the raised crossings and jump the short gaps where blocks meet. From street level, look for four stone terraces on the south side of each crossing. Jump up the steps or grapple back to the roofs. **Return to Center** restores the map structures and keeps your discoveries.
 
-The city spans 432 metres per side. Distant mountains are scenery. The sky, trees, meadow paths and lighting are generated in the renderer. Reduced motion stops cloud drift.
+The city spans 720 metres per side. Distant mountains are scenery. The sky, trees, meadow paths and lighting are generated in the renderer. Reduced motion stops cloud drift.
+
+## Guardian quests
+
+Face a guide within four metres and press **TALK** (G on desktop). The gold ring on the map points to the tracked destination. Return to the guide after defeating a guardian to collect your reward. Previously defeated guardians stay defeated when returning to a checkpoint.
+
+| Guide | Location | Guardian | Reward |
+| --- | --- | --- | --- |
+| Sora | Starting shrine | Frost Chimes, north | Double jump |
+| Mei | Three crossings west | Jade Sentinel, west | Faster dash recharge |
+| Ren | Three crossings east | Dusk Admiral, east | Longer wall runs |
+
+Step or dash outside the red circle before the strike. The guardian attacks faster below half health. Leaving the arena by more than 35 metres resets an unfinished fight.
+
+## Cutting in the valley
+
+Light and heavy attacks can cut nearby structures. Hold the Rift control and drag to aim a long-range cut. Tall objects no longer redirect the cut to their center. The slash must touch a mesh before its plane splits the connected piece. Trunks, crowns, bridge decks, supports, ordinary rooftops and house trim can break. Ground, shrine foundations, bell towers, terraces, quest guides and boss platforms stay intact. Repeated splits have a per-piece limit. Use **Return to Center** if a route is destroyed.
 
 ## V9 Integrated Visual & Destruction Upgrade
 
@@ -132,7 +148,7 @@ Run `python3 scripts/verify_v10.py` to check the 20 original WAV assets and code
 
 V11 adds an authored Level 1 and seeded Levels 2–5 with navigable rooftop chains, hookable towers, checkpoints, and an exit beacon. The game saves your level number, world seed, active checkpoint and cut history. Select **RESTART CHECKPOINT** to restore the saved point and its world condition, **RESTART LEVEL** to begin the current level with intact geometry, or **GENERATE NEW RUN** to start a fresh campaign seed.
 
-The mobile **JUMP** region is enlarged with buffered/coyote-timed jumping, and **SLASH** starts on touch-down. Heavy/dimensional attacks now center their cut plane on aimed sliceable structures. The web-string constraint is applied after player movement to make swinging less elastic.
+The mobile **JUMP** region is enlarged with buffered/coyote-timed jumping, and **SLASH** starts on touch-down. The current Rift control follows the aimed plane. The web-string constraint is applied after player movement to make swinging less elastic.
 
 See `docs/V11_LEVELS_CHECKPOINTS_CUTTING_GRAPPLE.md` for controls and verification instructions. This is Rust *source* for you to build; no APK is included.
 

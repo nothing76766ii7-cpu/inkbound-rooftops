@@ -38,6 +38,10 @@ pub struct InkWraith {
     pub paint_marked_timer: f32,
     /// Visual split separation `[0.0, 1.5]` meters when defeated by Dimensional Slash.
     pub split_offset: f32,
+    #[serde(default)]
+    pub split_normal: Vec3,
+    #[serde(default)]
+    pub split_point: Vec3,
     pub attack_cooldown: f32,
     #[serde(default)]
     pub danger_center: Vec3,
@@ -67,6 +71,8 @@ impl InkWraith {
             state_timer: 0.0,
             paint_marked_timer: 0.0,
             split_offset: 0.0,
+            split_normal: Vec3::Y,
+            split_point: spawn + Vec3::Y,
             attack_cooldown: 0.0,
         }
     }

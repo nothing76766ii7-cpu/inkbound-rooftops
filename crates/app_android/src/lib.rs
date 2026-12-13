@@ -602,6 +602,12 @@ impl GameApp {
             if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == hit.collider_id) {
                 let live = enemy.state != WraithState::Defeated;
                 enemy.take_damage(hit.damage, hit.knockback, hit.triggers_split_vfx);
+                if live && enemy.state == WraithState::Defeated && hit.triggers_split_vfx {
+                    enemy.split_normal = hit.split_normal.try_normalize().unwrap_or(glam::Vec3::Y);
+                    enemy.split_point = if hit.kind == AttackKind::Dimensional {
+                        hit.hit_point
+                    } else { enemy.collider().bounds.center() };
+                }
                 if live && enemy.state == WraithState::Defeated && self.open_world {
                     if let Some(i) = HUNTS.iter().position(|h| h.id == hit.collider_id) {
                         self.hunts[i] = 2;
@@ -633,6 +639,17 @@ impl GameApp {
         self.audio.tick(FIXED_DT);
     }
 
+    fn climate(&self) -> u32 {
+        if !self.open_world { return self.level_number; }
+        match self.world.active_cell {
+            (_, -7..=-5) => 13,
+            (_, 5..=7) => 5,
+            (-7..=-5, _) => 3,
+            (5..=7, _) => 17,
+            _ => 1,
+        }
+    }
+
     fn build_hud_snapshot(&self) -> HudSnapshot {
         let defeated = self
             .enemies
@@ -643,7 +660,7 @@ impl GameApp {
         let cuts = self.world.telemetry.successful_cuts.min(99);
         let total = (self.enemies.len() + self.paint.puzzles.len()) as u32;
 
-        let theme = level_theme(self.level_number);
+        let theme = level_theme(self.climate());
         // Route targets are strictly ordered from the start to the exit.
         let route_progress = self.world.route_roofs.iter()
             .enumerate()
@@ -942,6 +959,7 @@ impl ApplicationHandler for GameApp {
                     .player
                     .dynamic_fov_degrees(self.settings.fov_degrees, self.settings.reduced_motion);
 
+                let lighting = atmosphere(self.climate(), self.day_phase);
                 if let Some(r) = &mut self.renderer {
                     match r.render_frame(
                         view_mat,
@@ -953,7 +971,7 @@ impl ApplicationHandler for GameApp {
                         self.turn_inertia,
                         self.player.locomotion,
                         &self.world,
-                        &atmosphere(self.level_number, self.day_phase),
+                        &lighting,
                         &self.enemies,
                         &self.paint,
                         &self.combat,

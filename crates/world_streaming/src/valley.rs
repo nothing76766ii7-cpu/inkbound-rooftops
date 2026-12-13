@@ -38,8 +38,7 @@ impl WorldStreamer {
                 let mut enemy_spawns = Vec::new();
                 let mut block = |at: Vec3, half: Vec3, mat, layers, cuts| {
                     Self::push_box_module(&mut modules, &mut ids, coord,
-                        // Bridge decks and eaves are permanent even when adjacent
-                        // cuttable structures lose their support.
+                        // Only protected structures keep their original support height.
                         center + at - half, center + at + half, mat, layers, cuts,
                         if cuts > 0 { 0.0 } else { at.y - half.y });
                 };
