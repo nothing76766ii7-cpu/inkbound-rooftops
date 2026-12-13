@@ -782,6 +782,7 @@ impl ApplicationHandler for GameApp {
                     KeyCode::KeyR if pressed => self.input.trigger_heavy_slash(),
                     KeyCode::KeyF if pressed => self.input.trigger_dimensional_slash(),
                     KeyCode::KeyG if pressed => self.input.trigger_interact(),
+                    KeyCode::Enter if pressed && self.screen == ScreenState::MainMenu => self.enter_map(true),
                     // Desktop story testing: Enter moves to the next storyboard
                     // illustration; Escape skips to gameplay. Android uses touch.
                     KeyCode::Enter if pressed && self.screen == ScreenState::StoryBoard => {

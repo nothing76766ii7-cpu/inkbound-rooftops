@@ -622,6 +622,11 @@ impl SketchRenderer {
                 landscape::orchard(&mut world_verts, cell);
             }
             for m in &cell.modules {
+                if world.level_number == 0 && cell.lod == LodLevel::Lod1Silhouette
+                    && m.layers == engine_core::CollisionLayer::NONE
+                    && m.material != MaterialKind::CheckpointShrine {
+                    continue;
+                }
                 let pivot = m.bounds.center();
                 let glow = (m.cut_glow_timer / 0.65).clamp(0.0, 1.0);
                 for tri in &m.mesh.tris {

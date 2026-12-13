@@ -3,6 +3,7 @@
 
 pub mod campaign;
 mod valley;
+pub use valley::grove;
 pub use campaign::{atmosphere, level_theme, story_beat, CAMPAIGN_LEVELS};
 
 use engine_core::mesh_slicer::{CutPlane, SliceableMesh};

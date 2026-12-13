@@ -1,4 +1,16 @@
-# Inkbound Rooftops — V9 Integrated Visual & Destruction Upgrade
+# Inkbound Rooftops — Windsong Valley
+
+Choose **Open World** on the main menu (Enter on desktop). **Continue Campaign** loads the separate 24-level campaign. Open World uses slot 1 and the campaign uses slot 0.
+
+## Exploring the valley
+
+Visit nine rooftop shrines in any order across five districts. On the north-up map, the white arrow shows your heading. Orange marks are undiscovered shrines and teal marks are visited shrines. Step onto the center of a shrine to set your checkpoint. The first visit restores health and pigment. You can continue exploring after lighting all nine.
+
+Follow the raised crossings and jump the short gaps where blocks meet. From street level, look for four stone terraces on the south side of each crossing. Jump up the steps or grapple back to the roofs. **Return to Center** restores the map structures and keeps your discoveries.
+
+The city spans 432 metres per side. Distant mountains are scenery. The sky, trees, meadow paths and lighting are generated in the renderer. Reduced motion stops cloud drift.
+
+## V9 Integrated Visual & Destruction Upgrade
 
 **New in V9:** Imported OBJ/GLB source meshes (cuttable roofs, a tower, and a sword), 8-bone first-person skeletal animation with 11 keyframed clips, PNG material atlas sampled by WGSL, dynamic directional shadows, support-aware collapse, and heavier world-cut shake. See `docs/V9_REAL_SOURCE_UPGRADE.md` for implementation details and testing requirements.
 

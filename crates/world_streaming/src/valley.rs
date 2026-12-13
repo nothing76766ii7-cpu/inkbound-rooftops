@@ -31,7 +31,9 @@ impl WorldStreamer {
                 let mut enemy_spawns = Vec::new();
                 let mut block = |at: Vec3, half: Vec3, mat, layers, cuts| {
                     Self::push_box_module(&mut modules, &mut ids, coord,
-                        center + at - half, center + at + half, mat, layers, cuts, 0.0);
+                        // Bridge decks and eaves are permanent even when adjacent
+                        // cuttable structures lose their support.
+                        center + at - half, center + at + half, mat, layers, cuts, at.y - half.y);
                 };
                 block(-Vec3::Y, Vec3::new(24.0, 1.0, 24.0), Meadow, stone, 0);
                 block(Vec3::Y * 2.75, Vec3::new(6.0, 2.75, 6.0), WarmPlasterWall, stone, 0);
@@ -83,6 +85,10 @@ impl WorldStreamer {
                         patrol_a: pad - Vec3::X * 4.0, patrol_b: pad + Vec3::X * 4.0,
                     });
                 }
+                for (offset, height) in grove(coord) {
+                    block(offset + Vec3::Y * height * 0.5,
+                        Vec3::new(0.32, height * 0.5, 0.32), SlashableProp, stone, 0);
+                }
                 // Vary the skyline and leave some blocks as open parkland.
                 let h = 7.0 + Self::seeded_unit(&mut rng) * if z < -1 { 19.0 } else { 9.0 };
                 if x >= -1 || z % 2 == 0 {
@@ -114,6 +120,16 @@ impl WorldStreamer {
     }
 }
 
+/// Trunks and crowns share the same deterministic placement.
+pub fn grove((x,z): (i32,i32)) -> [(Vec3, f32); 3] {
+    let offsets = [(-13.0,12.0), (14.0,16.0), (-18.0,6.0)];
+    std::array::from_fn(|i| {
+        let (u,v) = offsets[i];
+        let h = 4.8 + (3*x + z + i as i32).rem_euclid(5) as f32;
+        (Vec3::new(u,0.0,v), h)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +140,10 @@ mod tests {
         assert_eq!(links.len(), 144);
         assert_eq!(world.route_roofs.len(), 9);
         assert_eq!(world.route_roofs[4], world.level_start);
+        world.reconcile_structural_support();
+        assert!(world.cells.values().flat_map(|c| &c.modules)
+            .filter(|m| m.layers.is_solid() && !m.layers.contains(CollisionLayer::SLICEABLE_WORLD))
+            .all(|m| !m.is_dynamic));
         for p in world.route_roofs.clone() {
             world.update_streaming(p);
             let cell = &world.cells[&world.active_cell];
