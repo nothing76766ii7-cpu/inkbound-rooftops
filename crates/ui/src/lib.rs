@@ -88,6 +88,9 @@ pub struct HudSnapshot {
     pub active_paint_mode: PaintMode,
     pub joystick: JoystickVisual,
     pub pressed_buttons: Vec<TouchButton>,
+    pub flow_count: u32,
+    pub flow_fraction: f32,
+    pub surges: u32,
     pub hook_active: bool,
     pub hook_target_valid: bool,
     pub hook_cooldown_ratio: f32,
@@ -131,6 +134,9 @@ impl Default for HudSnapshot {
                 active: false,
             },
             pressed_buttons: Vec::new(),
+            flow_count: 0,
+            flow_fraction: 0.0,
+            surges: 0,
             hook_active: false,
             hook_target_valid: false,
             hook_cooldown_ratio: 0.0,
@@ -275,6 +281,19 @@ pub fn build_ui_vertices(
                 Palette::INK,
             );
 
+            if hud.flow_count > 0 {
+                let surge = hud.flow_count == 3;
+                let color = if surge { Palette::PAINT_TEAL } else { Palette::ROOF_ORANGE };
+                push_rect(&mut verts, 0.05, 0.116, 0.164, 0.046, Palette::INK);
+                push_text(&mut verts, if surge { "SURGE" } else { "FLOW" },
+                    0.058, 0.125, 0.014, aspect, Palette::PAPER);
+                for i in 0..3 {
+                    let fill = if i < hud.flow_count { color } else { [0.36, 0.37, 0.39, 1.0] };
+                    push_rect(&mut verts, 0.126 + i as f32 * 0.028, 0.126, 0.023, 0.013, fill);
+                }
+                push_rect(&mut verts, 0.058, 0.148, 0.146 * hud.flow_fraction, 0.005, color);
+            }
+
             // 3. Center crisp ink crosshair reticle + heavy slash charge arc
             let ret_col = if hud.paint_mode_active {
                 Palette::PAINT_TEAL
@@ -399,6 +418,8 @@ pub fn build_ui_vertices(
             push_text(&mut verts, &format!("LEVEL {} COMPLETE", hud.level_number),
                 0.345, 0.27, 0.024, aspect, Palette::ROOF_ORANGE);
             push_text(&mut verts, &hud.stage_name, 0.37, 0.34, 0.017, aspect, Palette::PAPER);
+            push_text(&mut verts, &format!("SURGES {}", hud.surges),
+                0.37, 0.385, 0.015, aspect, Palette::PAINT_TEAL);
             for (i, label) in [if hud.level_number >= 24 { "GENERATE NEW RUN" } else { "NEXT LEVEL" },
                 "RESTART LEVEL", "MAIN MENU"].iter().enumerate() {
                 let y = 0.43 + i as f32 * 0.13;
@@ -466,6 +487,7 @@ pub fn build_ui_vertices(
                 ("03 / COMBAT VS WORLD CUT", ["SWORD: ENEMIES ONLY", "HEAVY: MORE ENEMY DAMAGE", "RIFT BUTTON: CUT BUILDINGS", "SWORD NEVER BREAKS ROOFS"]),
                 ("04 / PAINT AND SURVIVE", ["BRUSH: PAINT TARGET SURFACES", "SWITCH MODE: CHANGE PAINT TYPE", "HEALTH / STAMINA / INK: TOP LEFT", "PAUSE: OPEN MENU ANY TIME"]),
                 ("05 / CAMPAIGN AND SAVES", ["24 LEVELS IN SIX REGIONS", "SEASONS AND DAY NIGHT CHANGE", "TEAL PADS: SAVE CHECKPOINT", "RESTART LEVEL: REBUILD ALL ROOFS"]),
+                ("06 / FLOW", ["3 DIFFERENT MOVES / 3S PER LINK", "DASH / HOOK / WALL JUMP", "SLIDE LAND / GLYPH / HIT WRAITH", "SURGE: SPEED / DASH / INK"]),
             ];
             let (title, lines) = pages[hud.tutorial_page.min(pages.len() - 1)];
             push_text(&mut verts, title, 0.29, 0.16, 0.025, aspect, Palette::ROOF_ORANGE);

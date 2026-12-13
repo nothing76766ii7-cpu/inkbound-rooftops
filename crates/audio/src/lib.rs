@@ -29,6 +29,9 @@ pub enum SfxEvent {
     HookReel,
     StoneCrack,
     DebrisFall,
+    FlowStart,
+    FlowRise,
+    FlowSurge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,7 +8,7 @@ use audio::{AudioEngine, AudioOutput, SfxEvent};
 use engine_core::{FixedTimestepClock, GameSettings, FIXED_DT};
 use gameplay_combat::{AttackKind, CombatState, SlashConfig};
 use gameplay_paint::{PaintActionResult, PaintSystem};
-use gameplay_player::{MovementConfig, PlayerState};
+use gameplay_player::{Flow, Trick, MovementConfig, PlayerState};
 use glam::Vec2;
 use persistence::{SaveManager, SaveSlot};
 use platform_input::InputRouter;
@@ -35,6 +35,7 @@ pub struct GameApp {
     input: InputRouter,
     last_pressed_buttons: Vec<platform_input::TouchButton>,
     turn_inertia: Vec2,
+    flow: Flow,
     player: PlayerState,
     movement_cfg: MovementConfig,
     combat: CombatState,
@@ -123,6 +124,7 @@ impl GameApp {
             enemies,
             audio: AudioEngine::default(),
             audio_output: AudioOutput::new(),
+            flow: Flow::default(),
             hook_reel_sfx_cd: 0.0,
             save_manager,
             level_number,
@@ -178,6 +180,7 @@ impl GameApp {
         self.last_pressed_buttons.clear();
         self.turn_inertia = Vec2::ZERO;
         self.hook_reel_sfx_cd = 0.0;
+        self.flow = Flow::default();
         self.player = PlayerState::default();
         self.player.abilities = cp_abilities;
         if keep_checkpoint_cuts && world.cells.values().any(|cell|
@@ -240,6 +243,16 @@ impl GameApp {
         self.autosave();
     }
 
+    fn record_trick(&mut self, action: Trick) {
+        let cue = match self.flow.record(action, &mut self.player) {
+            Some(1) => SfxEvent::FlowStart,
+            Some(2) => SfxEvent::FlowRise,
+            Some(3) => SfxEvent::FlowSurge,
+            _ => return,
+        };
+        self.audio.play_sfx(cue, &self.settings);
+    }
+
     fn step_simulation(&mut self) {
         self.impact_phase += FIXED_DT;
         self.checkpoint_flash = (self.checkpoint_flash - FIXED_DT).max(0.0);
@@ -275,6 +288,8 @@ impl GameApp {
             return;
         }
 
+        self.flow.tick(FIXED_DT);
+
         // 1. World streaming, dynamic cut-fragment physics, and unified collider set
         self.world.update_streaming(self.player.position);
         self.world.tick_props(FIXED_DT);
@@ -296,6 +311,7 @@ impl GameApp {
             let look = self.player.look_direction();
             match self.brush_hook.activate(eye, look, &colliders, &mut self.player) {
                 HookAction::Fired => {
+                    self.record_trick(Trick::Hook);
                     self.audio.play_sfx(SfxEvent::HookFire, &self.settings);
                     self.audio.play_sfx(SfxEvent::HookAttach, &self.settings);
                 },
@@ -327,12 +343,17 @@ impl GameApp {
             self.audio.play_sfx(SfxEvent::Jump, &self.settings);
         }
         if p_events.wall_jumped {
+            self.record_trick(Trick::WallJump);
             self.audio.play_sfx(SfxEvent::WallJump, &self.settings);
         }
         if p_events.dashed {
+            self.record_trick(Trick::Dash);
             self.audio.play_sfx(SfxEvent::Dash, &self.settings);
         }
-        if p_events.landed_impact > 0.45 {
+        let speed = Vec2::new(self.player.velocity.x, self.player.velocity.z).length();
+        if p_events.landed_impact > 0.0 && frame_input.slide_held && speed > 4.2 {
+            self.record_trick(Trick::SlideLanding);
+        } else if p_events.landed_impact > 0.45 {
             self.audio.play_sfx(SfxEvent::LandingHard, &self.settings);
         }
         if p_events.footstep_triggered {
@@ -379,11 +400,13 @@ impl GameApp {
                 PaintActionResult::StrokePlaced { glyph_activated } => {
                     self.audio.play_sfx(SfxEvent::PaintStroke, &self.settings);
                     if glyph_activated {
+                        self.record_trick(Trick::Paint);
                         self.audio.play_sfx(SfxEvent::GlyphActivated, &self.settings);
                         self.player.paint_speed_buff_timer = 5.0;
                     }
                 }
                 PaintActionResult::PlatformActivated(_) => {
+                    self.record_trick(Trick::Paint);
                     self.audio
                         .play_sfx(SfxEvent::PaintPlatformSpawn, &self.settings);
                 }
@@ -475,7 +498,11 @@ impl GameApp {
             self.audio.play_sfx(SfxEvent::SlashImpact, &self.settings);
             self.player.camera_kick = (self.player.camera_kick + 0.25).min(1.0);
             if let Some(enemy) = self.enemies.iter_mut().find(|e| e.id == hit.collider_id) {
+                let live = enemy.state != WraithState::Defeated;
                 enemy.take_damage(hit.damage, hit.knockback, hit.triggers_split_vfx);
+                if live && hit.damage > 0.0 {
+                    self.record_trick(Trick::Strike);
+                }
             }
         }
 
@@ -543,6 +570,9 @@ impl GameApp {
             active_paint_mode: self.paint.active_mode,
             joystick: self.input.joystick_visual(&self.settings),
             pressed_buttons: self.last_pressed_buttons.clone(),
+            flow_count: self.flow.count(),
+            flow_fraction: self.flow.fraction(),
+            surges: self.flow.completions,
             hook_active: self.brush_hook.anchor.is_some(),
             hook_target_valid: self.brush_hook.can_target(self.player.eye_position(1.0, 0.0, true), self.player.look_direction(), &self.world.collect_colliders()),
             hook_cooldown_ratio: (self.brush_hook.cooldown / 0.35).clamp(0.0, 1.0),
@@ -644,7 +674,7 @@ impl ApplicationHandler for GameApp {
                                             self.tutorial_return = self.screen;
                                             self.screen = ScreenState::Settings(SettingsTab::Accessibility);
                                         }
-                                        MenuAction::NextTutorial => { self.tutorial_page = (self.tutorial_page + 1).min(4); }
+                                        MenuAction::NextTutorial => { self.tutorial_page = (self.tutorial_page + 1).min(5); }
                                         MenuAction::PreviousTutorial => { self.tutorial_page = self.tutorial_page.saturating_sub(1); }
                                         MenuAction::BackToPause => {
                                             self.screen = self.tutorial_return;

@@ -71,14 +71,9 @@ struct VertexOutput {
     @location(3) @interpolate(flat) material: f32,
 };
 
-@vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    out.world_pos = in.position;
-    out.world_normal = normalize(in.normal);
-    out.color = in.color;
-    out.material = in.material;
-    var clip = camera.view_proj * vec4<f32>(in.position, 1.0);
+// Fill and ink outline must move together at the edges during a dash.
+fn project_world(position: vec3<f32>) -> vec4<f32> {
+    var clip = camera.view_proj * vec4<f32>(position, 1.0);
 
     // Subtle speed-edge radial stretch (like the "After" reference clip) when sprinting/dashing
     let speed = camera.fx_params.y;
@@ -90,7 +85,17 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         clip.y = clip.y * stretch;
     }
 
-    out.clip_position = clip;
+    return clip;
+}
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.world_pos = in.position;
+    out.world_normal = normalize(in.normal);
+    out.color = in.color;
+    out.material = in.material;
+    out.clip_position = project_world(in.position);
     return out;
 }
 
@@ -105,7 +110,7 @@ fn vs_outline(in: VertexInput) -> VertexOutput {
     out.world_normal = normalize(in.normal);
     out.color = vec4<f32>(0.145, 0.149, 0.169, 1.0); // Charcoal ink #25262B
     out.material = -1.0;
-    out.clip_position = camera.view_proj * vec4<f32>(extruded, 1.0);
+    out.clip_position = project_world(extruded);
     return out;
 }
 
@@ -148,7 +153,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let bounce = vec3<f32>(0.96, 0.72, 0.56) * max(-n.y * 0.10, 0.0);
     var rgb = base_rgb * camera.env_tint.rgb * shade + bounce;
     // Sun shadows shade cut halves, walls and rooftops with a 3x3 soft PCF kernel.
-    rgb *= mix(0.55, 1.0, sun_visibility(in.world_pos, n));
+    let visibility = sun_visibility(in.world_pos, n);
+    rgb *= mix(0.55, 1.0, visibility);
+
+    // World-space pencil strokes. Fade before the lines become subpixel.
+    let stroke = dot(in.world_pos, vec3<f32>(3.7, 4.8, -3.1));
+    let footprint = fwidth(stroke);
+    let pencil = 1.0 - smoothstep(0.035, 0.115 + footprint, abs(fract(stroke) - 0.5));
+    let shadow = 1.0 - visibility * smoothstep(-0.24, 0.32, ndotl);
+    let detail = 1.0 - smoothstep(0.12, 0.48, footprint);
+    let surface = select(0.0, 1.0, in.material >= 0.0);
+    rgb *= 1.0 - 0.18 * shadow * pencil * detail * surface;
+
+    // Warm grazing light on sunlit ridges, cool reflected sky on shaded walls.
+    let eye_delta = camera.camera_pos.xyz - in.world_pos;
+    let facing = abs(dot(n, eye_delta)) / max(length(eye_delta), 0.001);
+    let edge = 1.0 - smoothstep(0.04, 0.42, facing);
+    rgb += surface * (vec3<f32>(0.17, 0.085, 0.026) * edge * (1.0 - shadow)
+        + vec3<f32>(0.016, 0.032, 0.055) * shadow * (1.0 - abs(n.y)));
 
     // V8: directional skylight and warm horizon bounce. A continuous diffuse
     // contribution between toon bands prevents the pure-white flat-card look.
